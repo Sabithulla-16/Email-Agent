@@ -14,7 +14,7 @@ from uuid import UUID
 import structlog
 
 from app.core.config import Settings, get_settings
-from app.core.errors import UnauthorizedError
+from app.core.errors import ConflictError, UnauthorizedError
 from app.db.repos.draft_repo import DraftRepo
 from app.db.repos.email_repo import EmailRepo
 from app.db.repos.telegram_repo import TelegramRepo
@@ -158,6 +158,21 @@ class TelegramService:
 
         try:
             if await self.is_update_duplicate(update_id):
+                return
+
+            # Enforce private-chat-only authorization on all updates (messages & callbacks)
+            chat: dict[str, Any] | None = None
+            if "callback_query" in update:
+                chat = update["callback_query"].get("message", {}).get("chat")
+            elif "message" in update:
+                chat = update["message"].get("chat")
+
+            if not chat or chat.get("type") != "private":
+                logger.warning(
+                    "telegram_non_private_chat_rejected",
+                    update_id=update_id,
+                    chat_type=chat.get("type") if isinstance(chat, dict) else None,
+                )
                 return
 
             # Route update
@@ -692,7 +707,28 @@ class TelegramService:
                 token_hash = hashlib.sha256(token_param.encode("utf-8")).hexdigest()
                 user_id = await self.telegram_repo.consume_link_token(token_hash)
                 if user_id:
-                    await self.telegram_repo.link_chat(user_id=user_id, chat_id=chat_id)
+                    if link and link.is_active and str(link.user_id) != str(user_id):
+                        await self.telegram_client.send_message(
+                            chat_id=chat_id,
+                            text=(
+                                "✕ <b>This Telegram chat is already linked to another "
+                                "account.</b>\n"
+                                "Run /disconnect first before linking a different account."
+                            ),
+                        )
+                        return
+                    try:
+                        await self.telegram_repo.link_chat(user_id=user_id, chat_id=chat_id)
+                    except ConflictError:
+                        await self.telegram_client.send_message(
+                            chat_id=chat_id,
+                            text=(
+                                "✕ <b>This Telegram chat is already linked to another "
+                                "account.</b>\n"
+                                "Run /disconnect first before linking a different account."
+                            ),
+                        )
+                        return
                     user = await self.user_repo.get_by_id(user_id)
                     has_key = bool(user and user.prefs and user.prefs.get("groq_api_key_encrypted"))
                     if not has_key:

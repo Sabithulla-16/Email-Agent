@@ -3,6 +3,7 @@
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
+from email.utils import parseaddr
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -56,6 +57,35 @@ TONE_INSTRUCTIONS: dict[str, str] = {
     "friendly": "Make the tone warm, welcoming, friendly, and enthusiastic.",
     "firm": "Make the tone firm, direct, assertive, and unambiguous.",
 }
+
+
+def _extract_email_domain(addr: str | None) -> tuple[str, str]:
+    """Return (bare_address, lowercase_domain) from an email header value."""
+    if not addr:
+        return "", ""
+    _, bare = parseaddr(addr.strip())
+    candidate = bare.strip()
+    if "@" not in candidate:
+        return "", ""
+    return candidate, candidate.rsplit("@", 1)[1].lower()
+
+
+def resolve_reply_recipient(email: EmailRow) -> tuple[str, bool, str | None]:
+    """Resolve outbound reply recipient safely.
+
+    Defaults to sender_email. Honors Reply-To only when its domain matches
+    the sender's domain. Returns (destination_addr, reply_to_mismatch, ignored_reply_to).
+    """
+    sender_bare, sender_domain = _extract_email_domain(email.sender_email)
+    default_dest = sender_bare or email.sender_email
+    reply_to_bare, reply_to_domain = _extract_email_domain(email.reply_to)
+    if not reply_to_bare:
+        return default_dest, False, None
+    if sender_domain and reply_to_domain == sender_domain:
+        return reply_to_bare, False, None
+    if reply_to_bare.lower() == default_dest.lower():
+        return default_dest, False, None
+    return default_dest, True, reply_to_bare
 
 
 class ApprovalService:
@@ -414,7 +444,7 @@ class ApprovalService:
         latest_version = versions[-1]
 
         # 3. Build RFC 2822 MIME reply/message
-        reply_to_target = email.reply_to or email.sender_email
+        reply_to_target, _, _ = resolve_reply_recipient(email)
         is_composed = "COMPOSED" in (email.labels or [])
         is_reply = not is_composed
         thread_id = None if is_composed else email.thread_id

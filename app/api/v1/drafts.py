@@ -26,7 +26,7 @@ from app.models.db import (
     DraftVersionRow,
     UserRow,
 )
-from app.services.approval_service import ApprovalService
+from app.services.approval_service import ApprovalService, resolve_reply_recipient
 from app.services.auth_service import AuthService
 
 router = APIRouter(prefix="/drafts", tags=["Drafts & Approvals"])
@@ -67,6 +67,8 @@ class DraftEditRequest(BaseModel):
 class DraftDetailResponse(BaseModel):
     draft: DraftRow
     versions: list[DraftVersionRow]
+    destination_email: str | None = None
+    reply_to_ignored: str | None = None
 
 
 # -----------------------------------------------------------------------------
@@ -95,14 +97,30 @@ async def get_draft(
     draft_id: UUID,
     current_user: Annotated[UserRow, Depends(get_current_user)],
     draft_repo: Annotated[DraftRepo, Depends(get_draft_repo)],
+    email_repo: Annotated[EmailRepo, Depends(get_email_repo)],
 ) -> DraftDetailResponse:
-    """Get draft details including all previous version revisions."""
+    """Get draft details including all previous version revisions and real destination."""
     draft = await draft_repo.get_by_id(draft_id)
     if not draft or draft.user_id != current_user.id:
         raise NotFoundError(f"Draft {draft_id} not found")
 
     versions = await draft_repo.get_versions(draft_id)
-    return DraftDetailResponse(draft=draft, versions=versions)
+    dest_email: str | None = None
+    ignored_reply_to: str | None = None
+    try:
+        email = await email_repo.get_by_id(draft.email_id)
+    except Exception:
+        email = None
+    if email and email.user_id == current_user.id:
+        dest_email, mismatch, ignored = resolve_reply_recipient(email)
+        if mismatch:
+            ignored_reply_to = ignored
+    return DraftDetailResponse(
+        draft=draft,
+        versions=versions,
+        destination_email=dest_email,
+        reply_to_ignored=ignored_reply_to,
+    )
 
 
 @router.post(

@@ -277,7 +277,7 @@ async def test_handle_callback_approve_action(telegram_service):
         "update_id": 1001,
         "callback_query": {
             "data": "tok_123",
-            "message": {"chat": {"id": chat_id}, "message_id": 42},
+            "message": {"chat": {"id": chat_id, "type": "private"}, "message_id": 42},
         },
     }
 
@@ -294,7 +294,7 @@ async def test_handle_start_command_without_token(telegram_service):
     update = {
         "update_id": 1002,
         "message": {
-            "chat": {"id": chat_id},
+            "chat": {"id": chat_id, "type": "private"},
             "text": "/start",
         },
     }
@@ -338,7 +338,7 @@ async def test_handle_start_command_when_already_linked(telegram_service):
     update = {
         "update_id": 1003,
         "message": {
-            "chat": {"id": chat_id},
+            "chat": {"id": chat_id, "type": "private"},
             "text": "/start",
         },
     }
@@ -377,7 +377,7 @@ async def test_handle_sync_command_triggers_targeted_sync(telegram_service):
     update = {
         "update_id": 1004,
         "message": {
-            "chat": {"id": chat_id},
+            "chat": {"id": chat_id, "type": "private"},
             "text": "/sync",
         },
     }
@@ -492,7 +492,7 @@ async def test_telegram_setkey_and_mykey_flow(telegram_service):
         "update_id": 2001,
         "message": {
             "message_id": 55,
-            "chat": {"id": chat_id},
+            "chat": {"id": chat_id, "type": "private"},
             "text": "/setkey gsk_test_api_key_1234567890_abcdef",
         },
     }
@@ -509,7 +509,7 @@ async def test_telegram_setkey_and_mykey_flow(telegram_service):
         "update_id": 2002,
         "message": {
             "message_id": 56,
-            "chat": {"id": chat_id},
+            "chat": {"id": chat_id, "type": "private"},
             "text": "/mykey",
         },
     }
@@ -585,7 +585,7 @@ async def test_telegram_create_draft_full_command(telegram_service):
         "update_id": 3001,
         "message": {
             "message_id": 101,
-            "chat": {"id": chat_id},
+            "chat": {"id": chat_id, "type": "private"},
             "text": "/create recipient@example.com Please send the status report",
         },
     }
@@ -622,7 +622,7 @@ async def test_telegram_create_draft_missing_recipient_interactive_flow(telegram
         "update_id": 3002,
         "message": {
             "message_id": 102,
-            "chat": {"id": chat_id},
+            "chat": {"id": chat_id, "type": "private"},
             "text": "/create Please send the status report by 5pm",
         },
     }
@@ -674,7 +674,7 @@ async def test_telegram_create_draft_missing_recipient_interactive_flow(telegram
         "update_id": 3003,
         "message": {
             "message_id": 103,
-            "chat": {"id": chat_id},
+            "chat": {"id": chat_id, "type": "private"},
             "text": "Send it to boss@company.com please",
         },
     }
@@ -710,7 +710,7 @@ async def test_telegram_create_draft_cancel_command(telegram_service):
             "update_id": 3004,
             "message": {
                 "message_id": 104,
-                "chat": {"id": chat_id},
+                "chat": {"id": chat_id, "type": "private"},
                 "text": "/create Some notes here",
             },
         }
@@ -722,7 +722,7 @@ async def test_telegram_create_draft_cancel_command(telegram_service):
             "update_id": 3005,
             "message": {
                 "message_id": 105,
-                "chat": {"id": chat_id},
+                "chat": {"id": chat_id, "type": "private"},
                 "text": "/cancel",
             },
         }

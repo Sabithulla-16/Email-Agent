@@ -13,8 +13,8 @@ Tracks every issue ID from `PRODUCTION_REMEDIATION_PLAN.md` across Phase 1, Phas
 | LOW-10 | Rate limits address-based only | done | `fix/wp2-proxy-ratelimit-headers` | `tests/test_wp2_edge_hardening.py` |
 | HIGH-3 | Duplicate schedulers, duplicate digests | done | `fix/wp3-single-scheduler-atomic-digest` | `tests/test_wp3_scheduler.py` |
 | MEDIUM-5 | Silent 50-user scheduler ceiling | done | `fix/wp3-single-scheduler-atomic-digest` | `tests/test_wp3_scheduler.py` |
-| HIGH-4 | Replies go to unvalidated Reply-To | pending | — | — |
-| MEDIUM-8 | Telegram auth by chat ID only; no chat-type check | pending | — | — |
+| HIGH-4 | Replies go to unvalidated Reply-To | done | `fix/wp4-reply-to-and-telegram-chat` | `tests/test_wp4_reply_to_and_telegram.py` |
+| MEDIUM-8 | Telegram auth by chat ID only; no chat-type check | done | `fix/wp4-reply-to-and-telegram-chat` | `tests/test_wp4_reply_to_and_telegram.py` |
 | MEDIUM-2 | Retention never runs automatically | pending | — | — |
 | MEDIUM-3 | Retention writes plaintext into encrypted column | pending | — | — |
 | MEDIUM-1 | Cron secret falls back to app secret | pending | — | — |

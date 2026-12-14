@@ -21,6 +21,7 @@ from app.models.db import (
     NotificationPrefsRow,
     UserRow,
 )
+from app.services.approval_service import resolve_reply_recipient
 from app.services.extra_extractors import ExtraExtractorsService
 from app.services.smart_actions import SmartActionsService
 from app.services.telegram_client import TelegramClient, escape_html
@@ -189,10 +190,15 @@ class NotificationService:
                 expires_at=token_expiry,
             )
 
+        to_addr, reply_to_mismatch, ignored_reply_to = resolve_reply_recipient(email)
+        approve_label = f"✓ Approve & Send to {to_addr}"
+        if len(approve_label) > 48:
+            approve_label = f"✓ Send to {to_addr}"[:48]
+
         # Build inline keyboard
         inline_rows = [
             [
-                {"text": "✓ Approve & Send", "callback_data": t_approve},
+                {"text": approve_label, "callback_data": t_approve},
                 {"text": "✎ Revise", "callback_data": t_revise},
                 {"text": "✕ Reject", "callback_data": t_reject},
             ],
@@ -243,6 +249,12 @@ class NotificationService:
             extra_badges.append(
                 "! <b>Security Alert:</b> Suspicious links / phishing indicators detected!"
             )
+        if reply_to_mismatch and ignored_reply_to:
+            extra_badges.append(
+                f"! <b>Reply-To Mismatch:</b> Ignored off-domain Reply-To "
+                f"<code>{escape_html(ignored_reply_to)}</code>; sending to "
+                f"<code>{escape_html(to_addr)}</code>."
+            )
 
         badges_text = ("\n" + "\n".join(extra_badges) + "\n") if extra_badges else ""
 
@@ -254,9 +266,9 @@ class NotificationService:
             else "◈ <b>New Draft Ready for Approval</b>"
         )
         address_line = (
-            f"<b>To:</b> {escape_html(email.sender_email)}\n"
+            f"<b>To:</b> {escape_html(to_addr)}\n"
             if is_composed
-            else f"<b>From:</b> {escape_html(email.sender)}\n"
+            else f"<b>From:</b> {escape_html(email.sender)}\n<b>To:</b> {escape_html(to_addr)}\n"
         )
         version_label = (
             f"<b>Proposed Email (v{version.version}):</b>\n"

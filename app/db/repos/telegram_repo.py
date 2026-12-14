@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import UUID
 
+from app.core.errors import ConflictError
 from app.db.repos.base import BaseRepo
 from app.models.db import (
     CallbackTokenRow,
@@ -52,6 +53,12 @@ class TelegramRepo(BaseRepo):
         return TelegramLinkRow.model_validate(data[0])
 
     async def link_chat(self, user_id: UUID | str, chat_id: int) -> TelegramLinkRow:
+        existing = await self.get_link_by_chat_id(chat_id)
+        if existing and existing.is_active and str(existing.user_id) != str(user_id):
+            raise ConflictError(
+                "This Telegram chat is already linked to another account. Disconnect it first."
+            )
+
         payload = {
             "user_id": str(user_id),
             "chat_id": chat_id,
