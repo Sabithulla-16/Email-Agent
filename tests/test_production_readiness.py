@@ -464,7 +464,7 @@ def test_ssrf_blocks_ipv6_mapped_ipv4() -> None:
     from app.services.unsubscribe_service import is_safe_public_url
 
     with patch(
-        "app.services.unsubscribe_service.socket.getaddrinfo",
+        "socket.getaddrinfo",
         return_value=[(10, 1, 6, "", ("::ffff:127.0.0.1", 0, 0, 0))],
     ):
         assert is_safe_public_url("https://rebind.example.com/unsub") is False

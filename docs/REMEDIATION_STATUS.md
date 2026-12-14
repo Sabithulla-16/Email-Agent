@@ -21,10 +21,10 @@ Tracks every issue ID from `PRODUCTION_REMEDIATION_PLAN.md` across Phase 1, Phas
 | LOW-1 | Blueprints omit required env vars | done | `fix/wp5-6-7-retention-config-redis` | `tests/test_wp5_6_7.py` |
 | B-Fix7 | Hardened startup validation | done | `fix/wp5-6-7-retention-config-redis` | `tests/test_wp5_6_7.py` |
 | B-Fix6 | Redis health alerting | done | `fix/wp5-6-7-retention-config-redis` | `tests/test_wp5_6_7.py` |
-| B-Fix5 | Dependency audit in CI | pending | — | — |
-| B-Fix8 | Deterministic installs / lockfile check | pending | — | — |
-| LOW-18 | Dependabot PRs | pending | — | — |
-| B-Fix4 | SSRF audit of all outbound fetches | pending | — | — |
+| B-Fix5 | Dependency audit in CI | done | `fix/wp8-9-supply-chain-ssrf` | `.github/workflows/security-audit.yml` |
+| B-Fix8 | Deterministic installs / lockfile check | done | `fix/wp8-9-supply-chain-ssrf` | `tests/test_wp8_9_supply_chain_ssrf.py` |
+| LOW-18 | Dependabot PRs | needs-owner | — | Requires GitHub PR merge access |
+| B-Fix4 | SSRF audit of all outbound fetches | done | `fix/wp8-9-supply-chain-ssrf` | `tests/test_wp8_9_supply_chain_ssrf.py` |
 | MEDIUM-4 | Initial sync never paginates (50-email cap) | pending | — | — |
 | MEDIUM-6 | "Never auto-sends" claim is false | pending | — | — |
 | MEDIUM-7 | RLS bypassed by service key; isolation is convention only | pending | — | — |
