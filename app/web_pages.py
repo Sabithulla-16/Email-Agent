@@ -99,19 +99,19 @@ _BASE_CSS = """
       border-radius: 8px;
       display: block;
     }
-    nav ul {
+    .desktop-nav ul {
       list-style: none;
       display: flex;
       align-items: center;
       gap: 1.25rem;
       font-size: 0.9rem;
     }
-    nav a {
+    .desktop-nav a {
       color: var(--fg-muted);
       font-weight: 500;
       padding: 0.35rem 0;
     }
-    nav a:hover { color: var(--fg); text-decoration: none; }
+    .desktop-nav a:hover { color: var(--fg); text-decoration: none; }
     .nav-cta {
       display: inline-flex;
       align-items: center;
@@ -121,9 +121,61 @@ _BASE_CSS = """
       padding: 0.5rem 1rem;
       border-radius: 8px;
       font-weight: 600;
+      white-space: nowrap;
       transition: background-color 150ms ease;
     }
     .nav-cta:hover { background-color: var(--primary-hover); }
+    .mobile-actions {
+      display: none;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .mobile-menu { position: relative; }
+    .mobile-menu summary {
+      list-style: none;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 40px;
+      height: 40px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background-color: var(--surface);
+      color: var(--fg);
+    }
+    .mobile-menu summary::-webkit-details-marker { display: none; }
+    .mobile-menu summary:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .mobile-drawer {
+      position: absolute;
+      right: 0;
+      top: calc(100% + 0.5rem);
+      min-width: 210px;
+      background-color: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.5rem;
+      box-shadow: 0 16px 32px rgba(0, 0, 0, 0.45);
+      z-index: 30;
+    }
+    .mobile-drawer a {
+      display: flex;
+      align-items: center;
+      min-height: 44px;
+      padding: 0.5rem 0.75rem;
+      border-radius: 8px;
+      color: var(--fg-muted);
+      font-size: 0.92rem;
+      font-weight: 500;
+    }
+    .mobile-drawer a:hover {
+      background-color: var(--surface-alt);
+      color: var(--fg);
+      text-decoration: none;
+    }
     main { flex: 1; }
     footer {
       border-top: 1px solid var(--border);
@@ -147,9 +199,9 @@ _BASE_CSS = """
     .footer-links a:hover { color: var(--fg); }
     @media (max-width: 640px) {
       .container { padding: 0 1rem; }
-      nav ul { gap: 0.75rem; font-size: 0.85rem; }
-      .nav-hide-sm { display: none; }
-      .nav-cta { padding: 0.45rem 0.8rem; }
+      .desktop-nav { display: none; }
+      .mobile-actions { display: flex; }
+      .nav-cta { padding: 0.45rem 0.85rem; font-size: 0.85rem; }
     }
 """
 
@@ -397,9 +449,10 @@ _HOME_EXTRA_CSS = """
     @media (max-width: 860px) {
       .hero { padding: 3rem 0; }
       .hero-grid, .split-section {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
         gap: 2.25rem;
       }
+      .hero-grid > *, .split-section > * { min-width: 0; }
       .section { padding: 3rem 0; }
     }
     @media (max-width: 480px) {
@@ -467,15 +520,35 @@ def _nav_header(tg_url: str) -> str:
         '        <img src="/logo.svg" alt="Email Agent logo" width="32" height="32">\n'
         "        <span>Email Agent</span>\n"
         "      </a>\n"
-        '      <nav aria-label="Primary">\n'
+        '      <nav class="desktop-nav" aria-label="Primary">\n'
         "        <ul>\n"
-        '          <li class="nav-hide-sm"><a href="/#how-it-works">How it works</a></li>\n'
+        '          <li><a href="/#how-it-works">How it works</a></li>\n'
         '          <li><a href="/privacy">Privacy</a></li>\n'
         '          <li><a href="/terms">Terms</a></li>\n'
         f'          <li><a href="{tg_url}" target="_blank" '
         'rel="noopener noreferrer" class="nav-cta">Open Telegram</a></li>\n'
         "        </ul>\n"
         "      </nav>\n"
+        '      <div class="mobile-actions">\n'
+        f'        <a href="{tg_url}" target="_blank" '
+        'rel="noopener noreferrer" class="nav-cta">Telegram</a>\n'
+        '        <details class="mobile-menu">\n'
+        '          <summary aria-label="Open navigation menu">\n'
+        '            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2" stroke-linecap="round" '
+        'stroke-linejoin="round" aria-hidden="true">\n'
+        '              <line x1="4" x2="20" y1="7" y2="7"/>\n'
+        '              <line x1="4" x2="20" y1="12" y2="12"/>\n'
+        '              <line x1="4" x2="20" y1="17" y2="17"/>\n'
+        "            </svg>\n"
+        "          </summary>\n"
+        '          <nav class="mobile-drawer" aria-label="Mobile navigation">\n'
+        '            <a href="/#how-it-works">How it works</a>\n'
+        '            <a href="/privacy">Privacy Policy</a>\n'
+        '            <a href="/terms">Terms of Service</a>\n'
+        "          </nav>\n"
+        "        </details>\n"
+        "      </div>\n"
         "    </div>\n"
         "  </header>"
     )
