@@ -174,7 +174,7 @@ async def test_security_headers_and_hsts_environment_behavior() -> None:
         GOOGLE_REDIRECT_URI="https://email-agent.onrender.com/api/v1/auth/google/callback",
         TELEGRAM_BOT_TOKEN="987654321:AAECorrectProductionToken",
         APP_SECRET_KEY="prod-app-secret-key-at-least-32-chars!!",
-        TOKEN_ENCRYPTION_KEY="prod-aes-key-32-characters-exact",
+        TOKEN_ENCRYPTION_KEY="k" * 32,
         SUPABASE_URL="https://project.supabase.co",
         SUPABASE_SECRET_KEY="prod-supabase-secret-key-at-least-32-ch",
         GROQ_API_KEY="prod-groq-api-key-at-least-32-chars!!",

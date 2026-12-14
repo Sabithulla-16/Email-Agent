@@ -150,7 +150,7 @@ def test_startup_validation_rejects_bad_env_and_dev_bypass_and_weak_secrets() ->
     weak_prod = Settings(
         ENVIRONMENT="production",
         APP_SECRET_KEY="a" * 32,
-        TOKEN_ENCRYPTION_KEY="prod-test-encryption-key-32-byte",
+        TOKEN_ENCRYPTION_KEY="k" * 32,
         SUPABASE_URL="https://project.supabase.co",
         SUPABASE_SECRET_KEY="short",
         REDIS_URL="rediss://default:password@host:6379",

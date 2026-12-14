@@ -23,6 +23,7 @@ def _reset_rate_limiter() -> None:
 def test_settings() -> Settings:
     """Isolated settings fixture for tests."""
     return Settings(
+        _env_file=None,
         ENVIRONMENT="test",
         DEBUG=True,
         APP_SECRET_KEY="test-app-secret-key-that-is-at-least-32-chars-long",

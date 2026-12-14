@@ -1,0 +1,14 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allowlist dummy test-only encryption keys in tests/"
+paths = [
+    '''^tests/test_wp2_edge_hardening\.py$''',
+    '''^tests/test_wp3_scheduler\.py$''',
+    '''^tests/test_wp5_6_7\.py$''',
+]
+regexes = [
+    '''prod-aes-key-32-characters-exact''',
+    '''prod-test-encryption-key-32-byte''',
+]
