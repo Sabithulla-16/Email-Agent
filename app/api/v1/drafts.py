@@ -100,7 +100,7 @@ async def get_draft(
     email_repo: Annotated[EmailRepo, Depends(get_email_repo)],
 ) -> DraftDetailResponse:
     """Get draft details including all previous version revisions and real destination."""
-    draft = await draft_repo.get_by_id(draft_id)
+    draft = await draft_repo.get_by_id(draft_id, current_user.id)
     if not draft or draft.user_id != current_user.id:
         raise NotFoundError(f"Draft {draft_id} not found")
 
@@ -108,7 +108,7 @@ async def get_draft(
     dest_email: str | None = None
     ignored_reply_to: str | None = None
     try:
-        email = await email_repo.get_by_id(draft.email_id)
+        email = await email_repo.get_by_id(draft.email_id, current_user.id)
     except Exception:
         email = None
     if email and email.user_id == current_user.id:

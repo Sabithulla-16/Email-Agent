@@ -99,23 +99,49 @@ class TokenVault:
         return f"{ENC_PREFIX}{ver}:{ciphertext_b64}"
 
     def decrypt_field(self, value: str | None) -> str | None:
-        """Decrypt a prefixed field; returns legacy plaintext values unchanged."""
+        """Decrypt a prefixed field; fails closed on malformed enc:v* values."""
         if value is None or not isinstance(value, str) or not value.startswith(ENC_PREFIX):
             return value
         rest = value[len(ENC_PREFIX) :]
         if ":" not in rest:
-            return value
+            raise TokenVaultError("Malformed encrypted field: missing version separator")
         ver_str, ciphertext_b64 = rest.split(":", 1)
         try:
             ver = int(ver_str)
-        except ValueError:
-            return value
+        except ValueError as exc:
+            raise TokenVaultError("Malformed encrypted field: invalid key version") from exc
+        if not ciphertext_b64:
+            raise TokenVaultError("Malformed encrypted field: empty ciphertext")
         return self.decrypt(ciphertext_b64, key_version=ver)
+
+    def _index_key(self) -> bytes:
+        if self.settings.TOKEN_INDEX_KEY is not None:
+            raw = self.settings.TOKEN_INDEX_KEY.get_secret_value().encode("utf-8")
+            if raw:
+                return raw
+        return self._keys[self.active_version]
 
     def blind_index(self, value: str) -> str:
         """Compute deterministic HMAC-SHA256 blind index for exact-match lookups."""
-        key = self._keys[self.active_version]
-        return hmac.new(key, value.strip().lower().encode("utf-8"), hashlib.sha256).hexdigest()
+        normalized = value.strip().lower().encode("utf-8")
+        return hmac.new(self._index_key(), normalized, hashlib.sha256).hexdigest()
+
+    def blind_index_candidates(self, value: str) -> list[str]:
+        """Return blind-index hashes across active and secondary keys for rotation-safe lookup."""
+        normalized = value.strip().lower().encode("utf-8")
+        if self.settings.TOKEN_INDEX_KEY is not None:
+            return [self.blind_index(value)]
+        ordered_keys = [self._keys[self.active_version]] + [
+            k for ver, k in self._keys.items() if ver != self.active_version
+        ]
+        seen: set[str] = set()
+        candidates: list[str] = []
+        for k in ordered_keys:
+            digest = hmac.new(k, normalized, hashlib.sha256).hexdigest()
+            if digest not in seen:
+                seen.add(digest)
+                candidates.append(digest)
+        return candidates
 
     def encrypt_json_strings(self, obj: Any) -> Any:
         """Recursively encrypt all string values inside a JSON-like structure."""

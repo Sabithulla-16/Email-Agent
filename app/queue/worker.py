@@ -167,7 +167,7 @@ async def run_user_sync_pipeline(ctx: dict[str, Any], user_id: str) -> dict[str,
     for item in email_items:
         existing_analysis = await email_repo.get_analysis(item.id)
         if not existing_analysis:
-            full_email = await email_repo.get_by_id(item.id)
+            full_email = await email_repo.get_by_id(item.id, user_id)
             if not full_email:
                 continue
 

@@ -152,7 +152,7 @@ class ApprovalService:
         api_key: str | None = None,
     ) -> DraftRow:
         """Generate AI reply draft for an email with need_reply=True and no high risk flags."""
-        email = await self.email_repo.get_by_id(email_id)
+        email = await self.email_repo.get_by_id(email_id, user_id)
         if not email or email.user_id != UUID(str(user_id)):
             raise NotFoundError(f"Email {email_id} not found")
 
@@ -414,7 +414,7 @@ class ApprovalService:
         # 2. Transition APPROVED -> SENDING
         sending_draft = await self.transition(approved_draft, DraftStatus.SENDING)
 
-        email = await self.email_repo.get_by_id(draft.email_id)
+        email = await self.email_repo.get_by_id(draft.email_id, user_id)
         if not email:
             await self.transition(
                 sending_draft,
@@ -525,7 +525,7 @@ class ApprovalService:
         # Transition PENDING_APPROVAL -> REVISING
         revising_draft = await self.transition(draft, DraftStatus.REVISING)
 
-        email = await self.email_repo.get_by_id(draft.email_id)
+        email = await self.email_repo.get_by_id(draft.email_id, user_id)
         if not email:
             raise NotFoundError("Original email context not found")
 
@@ -654,7 +654,7 @@ class ApprovalService:
         return draft, new_version
 
     async def _get_user_draft(self, draft_id: UUID | str, user_id: UUID | str) -> DraftRow:
-        draft = await self.draft_repo.get_by_id(draft_id)
+        draft = await self.draft_repo.get_by_id(draft_id, user_id)
         if not draft or draft.user_id != UUID(str(user_id)):
             raise NotFoundError(f"Draft {draft_id} not found")
         return draft

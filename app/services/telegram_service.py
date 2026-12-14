@@ -331,7 +331,7 @@ class TelegramService:
                     chat_id=chat_id, text=msg, reply_markup=unsub_markup
                 )
             elif action_kind == "nudge":
-                email = await self.email_repo.get_by_id(target_id)
+                email = await self.email_repo.get_by_id(target_id, link.user_id)
                 if not email or str(email.user_id) != str(link.user_id):
                     await self.telegram_client.send_message(
                         chat_id=chat_id, text="✕ Email not found."
@@ -387,7 +387,7 @@ class TelegramService:
                     instruction="",
                     tone=tone_name,
                 )
-                email = await self.email_repo.get_by_id(revised_draft.email_id)
+                email = await self.email_repo.get_by_id(revised_draft.email_id, user_id)
                 if email and message_id:
                     # Update message with revised body and refresh inline buttons
                     await self._render_updated_draft_message(
@@ -1114,7 +1114,7 @@ class TelegramService:
 
             for d in drafts:
                 versions = await self.draft_repo.get_versions(d.id)
-                email = await self.email_repo.get_by_id(d.email_id)
+                email = await self.email_repo.get_by_id(d.email_id, user_id)
                 if email and versions:
                     await self.notification_service.notify_new_draft(
                         draft=d,
@@ -1671,7 +1671,7 @@ class TelegramService:
                 user_id=user_id,
                 instruction=instruction,
             )
-            email = await self.email_repo.get_by_id(revised_draft.email_id)
+            email = await self.email_repo.get_by_id(revised_draft.email_id, user_id)
             if email:
                 await self.notification_service.notify_new_draft(
                     draft=revised_draft,

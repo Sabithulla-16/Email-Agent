@@ -48,7 +48,27 @@ class DraftRepo(BaseRepo):
         data = await self._execute_with_retry(_query)
         return DraftRow.model_validate(data[0])
 
-    async def get_by_id(self, draft_id: UUID | str) -> DraftRow | None:
+    async def get_by_id(self, draft_id: UUID | str, user_id: UUID | str) -> DraftRow | None:
+        """Fetch a draft scoped to user_id in the database query."""
+
+        async def _query() -> list[dict[str, Any]]:
+            res = (
+                await self.client.table("drafts")
+                .select(_DRAFT_COLS)
+                .eq("id", str(draft_id))
+                .eq("user_id", str(user_id))
+                .execute()
+            )
+            return cast(list[dict[str, Any]], res.data)
+
+        data = await self._execute_with_retry(_query)
+        if not data:
+            return None
+        return DraftRow.model_validate(data[0])
+
+    async def _unscoped_get_by_id(self, draft_id: UUID | str) -> DraftRow | None:
+        """Internal unscoped lookup; callers must prefer tenant-scoped get_by_id."""
+
         async def _query() -> list[dict[str, Any]]:
             res = (
                 await self.client.table("drafts")

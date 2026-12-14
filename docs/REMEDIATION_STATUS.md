@@ -27,8 +27,8 @@ Tracks every issue ID from `PRODUCTION_REMEDIATION_PLAN.md` across Phase 1, Phas
 | B-Fix4 | SSRF audit of all outbound fetches | done | `fix/wp8-9-supply-chain-ssrf` | `tests/test_wp8_9_supply_chain_ssrf.py` |
 | MEDIUM-4 | Initial sync never paginates (50-email cap) | done | `fix/wp10-11-sync-pagination-invariant` | `tests/test_wp10_11_sync_and_invariant.py` |
 | MEDIUM-6 | "Never auto-sends" claim is false | done | `fix/wp10-11-sync-pagination-invariant` | `tests/test_wp10_11_sync_and_invariant.py` |
-| MEDIUM-7 | RLS bypassed by service key; isolation is convention only | pending | — | — |
-| LOW-12 | Blind indexes break on key rotation | pending | — | — |
-| LOW-13 | Decryption fails open on malformed input | pending | — | — |
+| MEDIUM-7 | RLS bypassed by service key; isolation is convention only | done | `fix/wp12-13-isolation-vault` | `tests/test_wp12_13_isolation_vault.py` |
+| LOW-12 | Blind indexes break on key rotation | done | `fix/wp12-13-isolation-vault` | `tests/test_wp12_13_isolation_vault.py` |
+| LOW-13 | Decryption fails open on malformed input | done | `fix/wp12-13-isolation-vault` | `tests/test_wp12_13_isolation_vault.py` |
 | LOW-2..8 | Documentation drift | pending | — | — |
 | LOW-11,14..17 | Misc hardening & cleanup | pending | — | — |

@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     TOKEN_KEY_VERSION: int = 1
     # Secondary keys for rotation support: JSON mapping version -> secret
     TOKEN_SECONDARY_KEYS: dict[int, SecretStr] = Field(default_factory=dict)
+    TOKEN_INDEX_KEY: SecretStr | None = Field(
+        default=None,
+        description="Optional dedicated 32-byte key for HMAC blind indexes across rotations",
+    )
 
     # Supabase (Server-side Secret Key ONLY - never exposed to clients)
     SUPABASE_URL: str = Field(

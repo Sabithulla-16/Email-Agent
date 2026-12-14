@@ -162,7 +162,7 @@ async def get_smart_actions(
 ) -> dict[str, Any]:
     """Detect meetings and calendar links for an email."""
     check_feature_flag(current_user, "smart_actions")
-    email = await email_repo.get_by_id(email_id)
+    email = await email_repo.get_by_id(email_id, current_user.id)
     if not email or email.user_id != current_user.id:
         raise NotFoundError("Email not found")
 
@@ -195,7 +195,7 @@ async def run_extractors(
 ) -> dict[str, Any]:
     """Run bills, travel, and phishing warning extractors on an email."""
     check_feature_flag(current_user, "extra_extractors")
-    email = await email_repo.get_by_id(email_id)
+    email = await email_repo.get_by_id(email_id, current_user.id)
     if not email or email.user_id != current_user.id:
         raise NotFoundError("Email not found")
 

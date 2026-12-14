@@ -87,7 +87,7 @@ async def get_email_detail(
     email_repo: Annotated[EmailRepo, Depends(get_email_repo)],
 ) -> dict[str, Any]:
     """Get full email message including sanitized body and analysis."""
-    email = await email_repo.get_by_id(email_id)
+    email = await email_repo.get_by_id(email_id, current_user.id)
     if not email or email.user_id != current_user.id:
         raise NotFoundError(f"Email {email_id} not found")
 
@@ -109,7 +109,7 @@ async def submit_email_feedback(
     note: str | None = None,
 ) -> FeedbackRow:
     """Submit user feedback for email analysis / draft quality."""
-    email = await email_repo.get_by_id(email_id)
+    email = await email_repo.get_by_id(email_id, current_user.id)
     if not email or email.user_id != current_user.id:
         raise NotFoundError(f"Email {email_id} not found")
 

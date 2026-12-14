@@ -86,7 +86,7 @@ class UnsubscribeService:
         self, user_id: UUID | str, email_id: UUID | str
     ) -> dict[str, Any]:
         """Execute one-click unsubscribe and archive matching inbox emails for user_id."""
-        email = await self.email_repo.get_by_id(email_id)
+        email = await self.email_repo.get_by_id(email_id, user_id)
         if not email or str(email.user_id) != str(user_id):
             return {"status": "not_found", "unsubscribed": False, "archived_count": 0}
 
