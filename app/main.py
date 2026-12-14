@@ -180,6 +180,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def terms_page() -> HTMLResponse:
         return HTMLResponse(content=render_terms_page(cfg.TELEGRAM_BOT_USERNAME))
 
+    @app.get("/logo.svg", include_in_schema=False)
+    async def logo_svg() -> FileResponse:
+        return FileResponse(STATIC_DIR / "logo.svg", media_type="image/svg+xml")
+
     @app.get("/favicon.svg", include_in_schema=False)
     async def favicon_svg() -> FileResponse:
         return FileResponse(STATIC_DIR / "favicon.svg", media_type="image/svg+xml")

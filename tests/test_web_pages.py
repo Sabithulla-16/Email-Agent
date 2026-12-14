@@ -24,7 +24,11 @@ async def test_public_web_pages(client: AsyncClient) -> None:
 
 @pytest.mark.asyncio
 async def test_public_icon_and_favicons(client: AsyncClient) -> None:
-    """Verify /favicon.svg, /favicon.ico, and /app-icon.png are served."""
+    """Verify /logo.svg, /favicon.svg, /favicon.ico, and /app-icon.png are served."""
+    logo = await client.get("/logo.svg")
+    assert logo.status_code == 200
+    assert "image/svg+xml" in logo.headers["content-type"]
+
     svg = await client.get("/favicon.svg")
     assert svg.status_code == 200
     assert "image/svg+xml" in svg.headers["content-type"]

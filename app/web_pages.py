@@ -8,36 +8,53 @@ FAVICON_HEAD = (
     '  <link rel="apple-touch-icon" href="/app-icon.png">'
 )
 
+_FONT_LINK = (
+    '  <link rel="preconnect" href="https://fonts.googleapis.com">\n'
+    '  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>\n'
+    '  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600'
+    '&family=Plus+Jakarta+Sans:wght@600;700&display=swap" rel="stylesheet">'
+)
+
 _BASE_CSS = """
     :root {
-      --bg: #0b0f17;
-      --surface: #121826;
-      --surface-2: #172033;
-      --border: rgba(148, 163, 184, 0.16);
-      --border-strong: rgba(56, 189, 248, 0.35);
+      --bg: #090d16;
+      --surface: #111827;
+      --surface-alt: #161f32;
+      --border: #1e293b;
+      --border-strong: #334155;
       --fg: #f8fafc;
-      --muted: #94a3b8;
+      --fg-muted: #cbd5e1;
+      --fg-subtle: #94a3b8;
       --accent: #38bdf8;
-      --btn-bg: #0284c7;
-      --btn-hover: #0369a1;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
       --ok: #34d399;
+      --radius: 12px;
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-display: "Plus Jakarta Sans", "Inter", -apple-system, sans-serif;
     }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    ::selection { background: rgba(56, 189, 248, 0.25); color: var(--fg); }
-    html { scroll-behavior: smooth; }
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html {
+      scroll-behavior: smooth;
+      scrollbar-color: var(--border-strong) var(--bg);
+    }
+    ::selection { background: rgba(56, 189, 248, 0.28); color: var(--fg); }
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
-      background:
-        radial-gradient(900px 420px at 50% -10%, rgba(56, 189, 248, 0.14), transparent 70%),
-        var(--bg);
+      font-family: var(--font-sans);
+      background-color: var(--bg);
       color: var(--fg);
       min-height: 100vh;
-      line-height: 1.6;
+      line-height: 1.65;
       -webkit-font-smoothing: antialiased;
       display: flex;
       flex-direction: column;
+      overflow-x: hidden;
     }
-    a { color: var(--accent); text-decoration: none; }
+    a {
+      color: var(--accent);
+      text-decoration: none;
+      text-underline-offset: 0.2em;
+    }
     a:hover { text-decoration: underline; }
     a:focus-visible, button:focus-visible {
       outline: 2px solid var(--accent);
@@ -45,38 +62,40 @@ _BASE_CSS = """
     }
     .container {
       width: 100%;
-      max-width: 980px;
+      max-width: 1040px;
       margin: 0 auto;
       padding: 0 1.25rem;
     }
     header {
       border-bottom: 1px solid var(--border);
-      background: rgba(11, 15, 23, 0.8);
-      backdrop-filter: blur(10px);
+      background-color: var(--bg);
       position: sticky;
       top: 0;
-      z-index: 10;
+      z-index: 20;
     }
     .nav-bar {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 1rem;
-      height: 64px;
+      min-height: 64px;
+      padding: 0.5rem 0;
     }
     .brand {
       display: inline-flex;
       align-items: center;
       gap: 0.65rem;
       color: var(--fg);
-      font-weight: 650;
-      font-size: 1rem;
-      letter-spacing: -0.01em;
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: 1.05rem;
+      letter-spacing: -0.015em;
+      flex-shrink: 0;
     }
     .brand:hover { text-decoration: none; }
     .brand img {
-      width: 30px;
-      height: 30px;
+      width: 32px;
+      height: 32px;
       border-radius: 8px;
       display: block;
     }
@@ -87,23 +106,30 @@ _BASE_CSS = """
       gap: 1.25rem;
       font-size: 0.9rem;
     }
-    nav a { color: var(--muted); font-weight: 500; }
+    nav a {
+      color: var(--fg-muted);
+      font-weight: 500;
+      padding: 0.35rem 0;
+    }
     nav a:hover { color: var(--fg); text-decoration: none; }
     .nav-cta {
-      background: var(--btn-bg);
+      display: inline-flex;
+      align-items: center;
+      min-height: 40px;
+      background-color: var(--primary);
       color: #ffffff !important;
-      padding: 0.45rem 0.9rem;
+      padding: 0.5rem 1rem;
       border-radius: 8px;
       font-weight: 600;
-      transition: background 150ms ease;
+      transition: background-color 150ms ease;
     }
-    .nav-cta:hover { background: var(--btn-hover); }
+    .nav-cta:hover { background-color: var(--primary-hover); }
     main { flex: 1; }
     footer {
       border-top: 1px solid var(--border);
       padding: 2rem 0;
-      color: var(--muted);
-      font-size: 0.85rem;
+      color: var(--fg-subtle);
+      font-size: 0.875rem;
     }
     .footer-inner {
       display: flex;
@@ -117,197 +143,318 @@ _BASE_CSS = """
       flex-wrap: wrap;
       gap: 1.25rem;
     }
-    .footer-links a { color: var(--muted); }
+    .footer-links a { color: var(--fg-subtle); }
     .footer-links a:hover { color: var(--fg); }
+    @media (max-width: 640px) {
+      .container { padding: 0 1rem; }
+      nav ul { gap: 0.75rem; font-size: 0.85rem; }
+      .nav-hide-sm { display: none; }
+      .nav-cta { padding: 0.45rem 0.8rem; }
+    }
 """
 
 _HOME_EXTRA_CSS = """
     .hero {
-      padding: 4.5rem 0 3.5rem;
-      text-align: center;
+      padding: 4.5rem 0 4rem;
+      border-bottom: 1px solid var(--border);
     }
-    .hero-badge {
+    .hero-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+      gap: 3rem;
+      align-items: center;
+    }
+    .hero-brand-mark {
       display: inline-flex;
       align-items: center;
-      gap: 0.45rem;
-      padding: 0.35rem 0.85rem;
-      border-radius: 999px;
-      background: rgba(52, 211, 153, 0.1);
-      border: 1px solid rgba(52, 211, 153, 0.28);
-      color: var(--ok);
-      font-size: 0.8125rem;
-      font-weight: 500;
+      gap: 0.6rem;
       margin-bottom: 1.5rem;
-    }
-    .hero-icon {
-      width: 72px;
-      height: 72px;
-      border-radius: 18px;
-      margin: 0 auto 1.25rem;
-      display: block;
-      box-shadow: 0 12px 32px rgba(2, 132, 199, 0.25);
+      color: var(--ok);
+      font-size: 0.85rem;
+      font-weight: 500;
     }
     h1 {
-      font-size: clamp(2rem, 4.5vw, 3rem);
+      font-family: var(--font-display);
+      font-size: clamp(2rem, 4.2vw, 3.15rem);
       font-weight: 700;
       letter-spacing: -0.03em;
-      line-height: 1.15;
-      max-width: 720px;
-      margin: 0 auto 1rem;
+      line-height: 1.12;
+      text-wrap: balance;
+      margin-bottom: 1.25rem;
     }
-    .hero-sub {
-      color: var(--muted);
-      font-size: 1.0625rem;
-      max-width: 600px;
-      margin: 0 auto 2rem;
+    .hero-lead {
+      color: var(--fg-muted);
+      font-size: clamp(1rem, 1.5vw, 1.125rem);
+      max-width: 54ch;
+      margin-bottom: 2rem;
     }
-    .cta-group {
+    .hero-actions {
       display: flex;
       flex-wrap: wrap;
-      justify-content: center;
-      gap: 0.85rem;
+      align-items: center;
+      gap: 1rem;
     }
-    .btn-primary, .btn-secondary {
+    .btn-primary {
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 0.55rem;
-      padding: 0.85rem 1.4rem;
+      min-height: 48px;
+      padding: 0.8rem 1.45rem;
       border-radius: 10px;
+      background-color: var(--primary);
+      color: #ffffff;
       font-weight: 600;
       font-size: 0.95rem;
-      transition: background 150ms ease, border-color 150ms ease, transform 150ms ease;
-    }
-    .btn-primary {
-      background: var(--btn-bg);
-      color: #ffffff;
-      border: 1px solid rgba(255, 255, 255, 0.1);
+      transition: background-color 150ms ease, transform 150ms ease;
     }
     .btn-primary:hover {
-      background: var(--btn-hover);
+      background-color: var(--primary-hover);
       text-decoration: none;
       transform: translateY(-1px);
     }
-    .btn-secondary {
-      background: var(--surface);
-      color: var(--fg);
-      border: 1px solid var(--border);
-    }
-    .btn-secondary:hover {
-      border-color: var(--border-strong);
-      background: var(--surface-2);
-      text-decoration: none;
-    }
-    .section { padding: 3rem 0; }
-    .section-title {
-      font-size: 1.5rem;
-      font-weight: 650;
-      letter-spacing: -0.02em;
-      margin-bottom: 0.5rem;
-      text-align: center;
-    }
-    .section-sub {
-      color: var(--muted);
-      text-align: center;
-      margin-bottom: 2rem;
+    .btn-link {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      padding: 0.5rem 0.25rem;
+      color: var(--fg-muted);
+      font-weight: 500;
       font-size: 0.95rem;
     }
-    .grid-3 {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-      gap: 1.15rem;
-    }
-    .card {
-      background: var(--surface);
+    .btn-link:hover { color: var(--fg); }
+
+    /* Telegram message preview */
+    .tg-preview {
+      background-color: var(--surface);
       border: 1px solid var(--border);
       border-radius: 14px;
-      padding: 1.5rem;
+      padding: 1.25rem;
+      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.35);
     }
-    .card-icon {
-      width: 40px;
-      height: 40px;
+    .tg-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 0.85rem;
+      margin-bottom: 0.9rem;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.85rem;
+    }
+    .tg-bot-id {
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+      font-weight: 600;
+    }
+    .tg-bot-id img {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+    }
+    .tg-status {
+      color: var(--ok);
+      font-size: 0.78rem;
+      font-weight: 500;
+    }
+    .tg-bubble {
+      background-color: var(--surface-alt);
+      border: 1px solid var(--border);
       border-radius: 10px;
-      background: rgba(56, 189, 248, 0.12);
+      padding: 1rem;
+      font-size: 0.875rem;
+      margin-bottom: 0.75rem;
+    }
+    .tg-meta {
+      color: var(--accent);
+      font-weight: 600;
+      font-size: 0.8rem;
+      margin-bottom: 0.4rem;
+    }
+    .tg-subject {
+      font-weight: 600;
+      color: var(--fg);
+      margin-bottom: 0.45rem;
+    }
+    .tg-body {
+      color: var(--fg-muted);
+      font-size: 0.84rem;
+      line-height: 1.5;
+    }
+    .tg-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.5rem;
+    }
+    .tg-btn {
+      text-align: center;
+      padding: 0.55rem 0.6rem;
+      border-radius: 8px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      background-color: var(--surface-alt);
+      border: 1px solid var(--border);
+      color: var(--fg-muted);
+    }
+    .tg-btn-approve {
+      grid-column: span 2;
+      background-color: rgba(52, 211, 153, 0.12);
+      border-color: rgba(52, 211, 153, 0.35);
+      color: var(--ok);
+    }
+
+    /* Sections */
+    .section {
+      padding: 4rem 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .section:last-of-type { border-bottom: none; }
+    .split-section {
+      display: grid;
+      grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+      gap: 3rem;
+      align-items: start;
+    }
+    h2 {
+      font-family: var(--font-display);
+      font-size: clamp(1.5rem, 2.8vw, 2rem);
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      line-height: 1.2;
+      margin-bottom: 0.75rem;
+    }
+    .section-intro {
+      color: var(--fg-muted);
+      max-width: 44ch;
+      font-size: 0.96rem;
+    }
+    .feature-rows {
+      display: flex;
+      flex-direction: column;
+    }
+    .feature-row {
+      display: flex;
+      gap: 1rem;
+      padding: 1.35rem 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .feature-row:first-child { padding-top: 0; }
+    .feature-row:last-child { border-bottom: none; padding-bottom: 0; }
+    .feature-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: 8px;
+      background-color: var(--surface);
+      border: 1px solid var(--border);
       color: var(--accent);
       display: flex;
       align-items: center;
       justify-content: center;
-      margin-bottom: 1rem;
+      flex-shrink: 0;
+      margin-top: 0.15rem;
     }
-    .card h3 {
+    .feature-row h3 {
       font-size: 1.05rem;
       font-weight: 600;
-      margin-bottom: 0.45rem;
+      margin-bottom: 0.3rem;
     }
-    .card p { color: var(--muted); font-size: 0.9rem; }
-    .steps {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 2rem;
-      margin-bottom: 2rem;
+    .feature-row p {
+      color: var(--fg-muted);
+      font-size: 0.93rem;
+      max-width: 58ch;
     }
-    .step-list {
+
+    .flow-list {
       list-style: none;
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 1.5rem;
-      margin-top: 1.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.25rem;
     }
-    .step-num {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 28px;
-      height: 28px;
-      border-radius: 999px;
-      background: rgba(56, 189, 248, 0.15);
-      color: var(--accent);
-      font-weight: 700;
-      font-size: 0.85rem;
-      margin-bottom: 0.65rem;
+    .flow-item {
+      background-color: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.25rem 1.35rem;
     }
-    .step-list h3 { font-size: 1rem; margin-bottom: 0.35rem; }
-    .step-list p { color: var(--muted); font-size: 0.88rem; }
-    @media (max-width: 640px) {
-      .hero { padding: 3rem 0 2.5rem; }
-      nav ul { gap: 0.85rem; }
-      nav li:first-child { display: none; }
+    .flow-item h3 {
+      font-size: 1rem;
+      font-weight: 600;
+      margin-bottom: 0.35rem;
+    }
+    .flow-item p {
+      color: var(--fg-muted);
+      font-size: 0.92rem;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86em;
+      background-color: var(--surface-alt);
+      border: 1px solid var(--border);
+      padding: 0.12rem 0.38rem;
+      border-radius: 5px;
+      color: var(--fg);
+    }
+    @media (max-width: 860px) {
+      .hero { padding: 3rem 0; }
+      .hero-grid, .split-section {
+        grid-template-columns: 1fr;
+        gap: 2.25rem;
+      }
+      .section { padding: 3rem 0; }
+    }
+    @media (max-width: 480px) {
+      .hero-actions { flex-direction: column; align-items: stretch; }
+      .btn-primary { width: 100%; }
+      .btn-link { justify-content: center; }
     }
 """
 
 _DOC_EXTRA_CSS = """
     .doc {
-      max-width: 760px;
+      max-width: 72ch;
       margin: 2.5rem auto 3.5rem;
-      background: var(--surface);
+      background-color: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 16px;
+      border-radius: 14px;
       padding: 2.25rem 2rem;
     }
     .doc h1 {
-      font-size: 1.85rem;
-      letter-spacing: -0.02em;
-      margin-bottom: 0.4rem;
+      font-family: var(--font-display);
+      font-size: clamp(1.65rem, 3vw, 2.1rem);
+      letter-spacing: -0.025em;
+      margin-bottom: 0.35rem;
     }
     .updated {
-      color: var(--muted);
+      color: var(--fg-subtle);
       font-size: 0.875rem;
       margin-bottom: 1.75rem;
     }
     .doc h2 {
-      font-size: 1.125rem;
-      margin: 1.5rem 0 0.5rem;
+      font-family: var(--font-display);
+      font-size: 1.15rem;
+      margin: 1.75rem 0 0.55rem;
       color: var(--fg);
     }
     .doc p, .doc li {
-      color: var(--muted);
-      font-size: 0.94rem;
-      margin-bottom: 0.65rem;
+      color: var(--fg-muted);
+      font-size: 0.95rem;
+      margin-bottom: 0.7rem;
     }
     .doc ul {
       padding-left: 1.25rem;
-      margin-bottom: 0.75rem;
+      margin-bottom: 0.85rem;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86em;
+      background-color: var(--surface-alt);
+      border: 1px solid var(--border);
+      padding: 0.12rem 0.38rem;
+      border-radius: 5px;
+      color: var(--fg);
+    }
+    @media (max-width: 640px) {
+      .doc { margin: 1.5rem auto 2.5rem; padding: 1.5rem 1.15rem; }
     }
 """
 
@@ -317,12 +464,12 @@ def _nav_header(tg_url: str) -> str:
         "  <header>\n"
         '    <div class="container nav-bar">\n'
         '      <a href="/" class="brand">\n'
-        '        <img src="/app-icon.png" alt="Email Agent logo" width="30" height="30">\n'
+        '        <img src="/logo.svg" alt="Email Agent logo" width="32" height="32">\n'
         "        <span>Email Agent</span>\n"
         "      </a>\n"
         '      <nav aria-label="Primary">\n'
         "        <ul>\n"
-        '          <li><a href="/#features">Features</a></li>\n'
+        '          <li class="nav-hide-sm"><a href="/#how-it-works">How it works</a></li>\n'
         '          <li><a href="/privacy">Privacy</a></li>\n'
         '          <li><a href="/terms">Terms</a></li>\n'
         f'          <li><a href="{tg_url}" target="_blank" '
@@ -365,7 +512,8 @@ def render_home_page(bot_username: str, support_email: str = "voxoraservice@gmai
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Email Agent — AI Gmail Assistant on Telegram</title>
   <meta name="description"
-        content="Triage Gmail, get AI summaries, and approve reply drafts on Telegram.">
+        content="Triage Gmail, get AI summaries, and approve reply drafts inside Telegram.">
+__FONTS__
 __FAVICON__
   <style>
 __CSS__
@@ -375,120 +523,154 @@ __CSS__
 __HEADER__
   <main>
     <section class="hero">
-      <div class="container">
-        <img src="/app-icon.png" alt="Email Agent icon" class="hero-icon"
-             width="72" height="72" fetchpriority="high">
-        <div class="hero-badge">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-               stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/>
-          </svg>
-          <span>AES-256 Encrypted &middot; OAuth 2.0 PKCE</span>
-        </div>
-        <h1>Your AI Gmail Assistant, Right Inside Telegram</h1>
-        <p class="hero-sub">
-          Email Agent syncs your Gmail inbox, prioritizes important threads, drafts replies
-          with AI, and lets you review, edit, and send—without leaving Telegram.
-        </p>
-        <div class="cta-group">
-          <a href="__TG_URL__" target="_blank" rel="noopener noreferrer" class="btn-primary">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      <div class="container hero-grid">
+        <div>
+          <div class="hero-brand-mark">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                  stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="m22 2-7 20-4-9-9-4Z"/>
-              <path d="M22 2 11 13"/>
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/>
             </svg>
-            <span>Start @__BOT__ on Telegram</span>
-          </a>
-          <a href="/api/v1/auth/google/start?redirect=true" class="btn-secondary">
-            <span>Connect Gmail Account</span>
-          </a>
+            <span>OAuth 2.0 PKCE &middot; AES-256-GCM Encrypted</span>
+          </div>
+          <h1>Triage Gmail and approve replies inside Telegram</h1>
+          <p class="hero-lead">
+            Email Agent syncs your Gmail inbox, summarizes important threads, and drafts
+            replies for your review. Nothing is ever sent without your tap.
+          </p>
+          <div class="hero-actions">
+            <a href="__TG_URL__" target="_blank" rel="noopener noreferrer" class="btn-primary">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                   stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+                   aria-hidden="true">
+                <path d="m22 2-7 20-4-9-9-4Z"/>
+                <path d="M22 2 11 13"/>
+              </svg>
+              <span>Open @__BOT__ on Telegram</span>
+            </a>
+            <a href="#how-it-works" class="btn-link">How Telegram linking works &rarr;</a>
+          </div>
         </div>
+
+        <aside class="tg-preview" aria-label="Example Telegram draft notification">
+          <div class="tg-header">
+            <div class="tg-bot-id">
+              <img src="/logo.svg" alt="" width="24" height="24" aria-hidden="true">
+              <span>@__BOT__</span>
+            </div>
+            <span class="tg-status">Ready for approval</span>
+          </div>
+          <div class="tg-bubble">
+            <div class="tg-meta">Needs Reply &middot; Priority</div>
+            <div class="tg-subject">Re: Q1 Partnership Proposal</div>
+            <p class="tg-body">
+              "Thanks for sending the updated timeline. Thursday at 2:00 PM IST works well
+              for our team—I'll send the calendar invite shortly."
+            </p>
+          </div>
+          <div class="tg-actions" aria-hidden="true">
+            <div class="tg-btn tg-btn-approve">Approve &amp; Send</div>
+            <div class="tg-btn">Revise Draft</div>
+            <div class="tg-btn">Ignore</div>
+          </div>
+        </aside>
       </div>
     </section>
 
     <section class="section" id="features">
-      <div class="container">
-        <h2 class="section-title">Built for fast, human-in-the-loop email</h2>
-        <p class="section-sub">Nothing is ever sent without your explicit approval.</p>
-        <div class="grid-3">
-          <article class="card">
-            <div class="card-icon" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      <div class="container split-section">
+        <div>
+          <h2>Designed for human-in-the-loop email</h2>
+          <p class="section-intro">
+            Skip inbox clutter while keeping full control over every message sent from
+            your Gmail address.
+          </p>
+        </div>
+        <div class="feature-rows">
+          <div class="feature-row">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                    stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <rect width="20" height="16" x="2" y="4" rx="2"/>
-                <polyline points="22,6 12,13 2,6"/>
+                <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>
               </svg>
             </div>
-            <h3>Smart Triage &amp; Digests</h3>
-            <p>
-              Automatic classification, concise thread summaries, action-item extraction,
-              and scheduled daily digests delivered to Telegram.
-            </p>
-          </article>
-          <article class="card">
-            <div class="card-icon" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            <div>
+              <h3>Concise Summaries &amp; Scheduled Digests</h3>
+              <p>
+                Incoming emails are classified by priority, summarized into key points, and
+                delivered in scheduled daily digests on Telegram.
+              </p>
+            </div>
+          </div>
+          <div class="feature-row">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                    stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 20h9"/>
                 <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>
               </svg>
             </div>
-            <h3>Approve or Revise Drafts</h3>
-            <p>
-              Review AI-generated reply drafts with one-tap Approve, Revise, or Reject
-              buttons—or reply with a voice note to dictate edits.
-            </p>
-          </article>
-          <article class="card">
-            <div class="card-icon" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            <div>
+              <h3>One-Tap Approval or Voice Revisions</h3>
+              <p>
+                Approve AI-drafted replies directly from Telegram, or send a quick text or
+                voice note to revise the tone before sending.
+              </p>
+            </div>
+          </div>
+          <div class="feature-row">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                    stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>
                 <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
               </svg>
             </div>
-            <h3>Private &amp; Encrypted</h3>
-            <p>
-              OAuth tokens and your personal Groq API key are encrypted with AES-256-GCM.
-              Disconnect anytime to revoke access immediately.
-            </p>
-          </article>
+            <div>
+              <h3>Encrypted Tokens &amp; Your Own Groq Key</h3>
+              <p>
+                Google OAuth refresh tokens and your personal Groq API key are encrypted
+                with AES-256-GCM. Revoke access anytime.
+              </p>
+            </div>
+          </div>
         </div>
       </div>
     </section>
 
-    <section class="section">
-      <div class="container">
-        <div class="steps">
-          <h2 class="section-title">Get started in 3 steps</h2>
-          <ol class="step-list">
-            <li>
-              <span class="step-num">1</span>
-              <h3>Open the Telegram Bot</h3>
-              <p>
-                Start <a href="__TG_URL__" target="_blank"
-                rel="noopener noreferrer">@__BOT__</a> on Telegram and tap
-                <strong>Connect Gmail</strong>.
-              </p>
-            </li>
-            <li>
-              <span class="step-num">2</span>
-              <h3>Authorize &amp; Set Key</h3>
-              <p>
-                Sign in with Google OAuth 2.0 PKCE and add your personal Groq API key
-                using <code>/setkey</code>.
-              </p>
-            </li>
-            <li>
-              <span class="step-num">3</span>
-              <h3>Triage &amp; Send</h3>
-              <p>
-                Receive instant summaries and draft previews on Telegram—approve to send
-                via your Gmail.
-              </p>
-            </li>
-          </ol>
+    <section class="section" id="how-it-works">
+      <div class="container split-section">
+        <div>
+          <h2>Connect in under a minute</h2>
+          <p class="section-intro">
+            Gmail linking always starts inside Telegram so your Google account connects
+            directly to your private bot chat.
+          </p>
         </div>
+        <ol class="flow-list">
+          <li class="flow-item">
+            <h3>Start @__BOT__ on Telegram</h3>
+            <p>
+              Open <a href="__TG_URL__" target="_blank"
+              rel="noopener noreferrer">t.me/__BOT__</a> and send <code>/start</code>.
+              The bot generates a personal Google OAuth link tied to your Telegram chat.
+            </p>
+          </li>
+          <li class="flow-item">
+            <h3>Authorize Gmail &amp; Add Groq Key</h3>
+            <p>
+              Approve Gmail access via Google OAuth 2.0 PKCE, then send
+              <code>/setkey</code> with your personal Groq API key.
+            </p>
+          </li>
+          <li class="flow-item">
+            <h3>Review, Approve &amp; Send</h3>
+            <p>
+              Receive real-time digests and draft previews in Telegram. Tap
+              <strong>Approve</strong> when you are ready to send.
+            </p>
+          </li>
+        </ol>
       </div>
     </section>
   </main>
@@ -497,7 +679,8 @@ __FOOTER__
 </html>"""
 
     return (
-        template.replace("__FAVICON__", FAVICON_HEAD)
+        template.replace("__FONTS__", _FONT_LINK)
+        .replace("__FAVICON__", FAVICON_HEAD)
         .replace("__CSS__", _BASE_CSS + _HOME_EXTRA_CSS)
         .replace("__HEADER__", _nav_header(tg_url))
         .replace("__FOOTER__", _footer(tg_url, support_email))
@@ -518,6 +701,7 @@ def render_privacy_page(bot_username: str, support_email: str = "voxoraservice@g
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Privacy Policy — Email Agent</title>
+__FONTS__
 __FAVICON__
   <style>
 __CSS__
@@ -608,7 +792,8 @@ __FOOTER__
 </html>"""
 
     return (
-        template.replace("__FAVICON__", FAVICON_HEAD)
+        template.replace("__FONTS__", _FONT_LINK)
+        .replace("__FAVICON__", FAVICON_HEAD)
         .replace("__CSS__", _BASE_CSS + _DOC_EXTRA_CSS)
         .replace("__HEADER__", _nav_header(tg_url))
         .replace("__FOOTER__", _footer(tg_url, support_email))
@@ -628,6 +813,7 @@ def render_terms_page(bot_username: str, support_email: str = "voxoraservice@gma
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Terms of Service — Email Agent</title>
+__FONTS__
 __FAVICON__
   <style>
 __CSS__
@@ -692,7 +878,8 @@ __FOOTER__
 </html>"""
 
     return (
-        template.replace("__FAVICON__", FAVICON_HEAD)
+        template.replace("__FONTS__", _FONT_LINK)
+        .replace("__FAVICON__", FAVICON_HEAD)
         .replace("__CSS__", _BASE_CSS + _DOC_EXTRA_CSS)
         .replace("__HEADER__", _nav_header(tg_url))
         .replace("__FOOTER__", _footer(tg_url, support_email))

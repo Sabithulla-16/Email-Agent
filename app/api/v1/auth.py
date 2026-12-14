@@ -401,7 +401,8 @@ async def google_auth_callback(
         tg_resp.headers["Referrer-Policy"] = "no-referrer"
         tg_resp.headers["Content-Security-Policy"] = (
             f"default-src 'none'; script-src 'nonce-{csp_nonce}' https://telegram.org; "
-            "style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none';"
+            "style-src 'unsafe-inline'; img-src 'self'; "
+            "object-src 'none'; base-uri 'none'; frame-ancestors 'none';"
         )
         _set_auth_cookies(tg_resp)
         return tg_resp
