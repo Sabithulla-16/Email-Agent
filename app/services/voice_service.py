@@ -5,8 +5,14 @@ import io
 import re
 from typing import Any
 
-import edge_tts
 import structlog
+
+try:
+    import edge_tts as _edge_tts
+except ImportError:  # pragma: no cover
+    _edge_tts = None  # type: ignore[assignment]
+
+edge_tts: Any = _edge_tts
 
 logger = structlog.get_logger("app.services.voice")
 
@@ -102,6 +108,9 @@ class VoiceService:
         clean_text = _clean_for_speech(text)
         if not clean_text:
             return b""
+
+        if edge_tts is None:
+            raise RuntimeError("edge-tts is required for voice synthesis but is not installed.")
 
         async def _generate() -> bytes:
             communicate = edge_tts.Communicate(clean_text, voice=voice_name)
