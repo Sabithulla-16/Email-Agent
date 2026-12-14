@@ -11,8 +11,8 @@ Tracks every issue ID from `PRODUCTION_REMEDIATION_PLAN.md` across Phase 1, Phas
 | B-Fix3 | Permissions-Policy + HSTS behind proxy | done | `fix/wp2-proxy-ratelimit-headers` | `tests/test_wp2_edge_hardening.py` |
 | LOW-9 | Rate-limit counters can become permanent | done | `fix/wp2-proxy-ratelimit-headers` | `tests/test_wp2_edge_hardening.py` |
 | LOW-10 | Rate limits address-based only | done | `fix/wp2-proxy-ratelimit-headers` | `tests/test_wp2_edge_hardening.py` |
-| HIGH-3 | Duplicate schedulers, duplicate digests | pending | — | — |
-| MEDIUM-5 | Silent 50-user scheduler ceiling | pending | — | — |
+| HIGH-3 | Duplicate schedulers, duplicate digests | done | `fix/wp3-single-scheduler-atomic-digest` | `tests/test_wp3_scheduler.py` |
+| MEDIUM-5 | Silent 50-user scheduler ceiling | done | `fix/wp3-single-scheduler-atomic-digest` | `tests/test_wp3_scheduler.py` |
 | HIGH-4 | Replies go to unvalidated Reply-To | pending | — | — |
 | MEDIUM-8 | Telegram auth by chat ID only; no chat-type check | pending | — | — |
 | MEDIUM-2 | Retention never runs automatically | pending | — | — |

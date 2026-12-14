@@ -211,9 +211,10 @@ async def test_scheduler_cron_job_enqueues_deterministic_jobs():
 
     user_repo = MagicMock()
     user_repo.claim_due_users = AsyncMock(return_value=[due_user])
-    user_repo.update_user = AsyncMock()
+    user_repo.claim_user_digest_slot = AsyncMock(return_value=True)
 
     mock_redis = MagicMock()
+    mock_redis.setex = AsyncMock()
     mock_redis.enqueue_job = AsyncMock()
 
     ctx = {
@@ -224,8 +225,8 @@ async def test_scheduler_cron_job_enqueues_deterministic_jobs():
     result = await scheduler_cron_job(ctx)
     assert result["claimed_users"] == 1
 
-    # Verify user next_digest_at was advanced
-    user_repo.update_user.assert_awaited_once()
+    # Verify user next_digest_at was atomically claimed
+    user_repo.claim_user_digest_slot.assert_awaited_once()
     # Verify deterministic jobs were enqueued
     assert mock_redis.enqueue_job.await_count == 2
     calls = mock_redis.enqueue_job.await_args_list

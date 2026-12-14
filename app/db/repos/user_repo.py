@@ -103,8 +103,30 @@ class UserRepo(BaseRepo):
         data = await self._execute_with_retry(_query)
         return [UserRow.model_validate(self._decrypt_user_row(row)) for row in data]
 
-    async def list_active_users(self, limit: int = 50) -> list[UserRow]:
-        """List active users whose accounts have not been deleted."""
+    async def claim_user_digest_slot(
+        self,
+        user_id: UUID | str,
+        due_before: datetime,
+        next_digest_at: datetime,
+    ) -> bool:
+        """Atomically claim a due digest slot via conditional UPDATE on next_digest_at."""
+
+        async def _query() -> list[dict[str, Any]]:
+            res = await (
+                self.client.table("users")
+                .update({"next_digest_at": next_digest_at.isoformat()})
+                .eq("id", str(user_id))
+                .lte("next_digest_at", due_before.isoformat())
+                .is_("deleted_at", "null")
+                .execute()
+            )
+            return cast(list[dict[str, Any]], res.data or [])
+
+        data = await self._execute_with_retry(_query)
+        return bool(data)
+
+    async def list_active_users(self, limit: int = 50, offset: int = 0) -> list[UserRow]:
+        """List active users whose accounts have not been deleted, deterministically paginated."""
 
         async def _query() -> list[dict[str, Any]]:
             res = (
@@ -114,7 +136,8 @@ class UserRepo(BaseRepo):
                     "next_digest_at,prefs,deleted_at,created_at,updated_at"
                 )
                 .is_("deleted_at", "null")
-                .limit(limit)
+                .order("id")
+                .range(offset, offset + limit - 1)
                 .execute()
             )
             return cast(list[dict[str, Any]], res.data)

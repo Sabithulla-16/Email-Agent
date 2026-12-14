@@ -111,8 +111,17 @@ async def run_direct_sync_cycle(target_user_id: str | None = None) -> dict[str, 
             "results": [sync_res],
         }
 
-    # Global cycle: sync active users and dispatch due digests
-    active_users = await user_repo.list_active_users(limit=50)
+    # Global cycle: paginate deterministically through all active users and dispatch due digests
+    active_users = []
+    page_size = 50
+    offset = 0
+    while True:
+        batch = await user_repo.list_active_users(limit=page_size, offset=offset)
+        active_users.extend(batch)
+        if len(batch) < page_size:
+            break
+        offset += page_size
+
     now = datetime.now(UTC)
     results = []
     total_new = 0
@@ -148,14 +157,19 @@ async def run_direct_sync_cycle(target_user_id: str | None = None) -> dict[str, 
                 )
                 await user_repo.update_user(user.id, UserUpdate(next_digest_at=next_digest))
             elif user.next_digest_at <= now:
-                await run_user_digest(ctx, str(user.id))
                 next_digest = compute_next_digest_time(
                     digest_time=user.digest_time,
                     user_timezone=user_tz,
                     now=now,
                     digest_slots=DEFAULT_DIGEST_SLOTS,
                 )
-                await user_repo.update_user(user.id, UserUpdate(next_digest_at=next_digest))
+                claimed = await user_repo.claim_user_digest_slot(
+                    user.id,
+                    due_before=now,
+                    next_digest_at=next_digest,
+                )
+                if claimed:
+                    await run_user_digest(ctx, str(user.id))
         except ConflictError:
             logger.info("direct_sync_user_skipped_locked", user_id=str(user.id))
         except Exception as exc:

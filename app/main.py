@@ -25,6 +25,32 @@ from app.web_pages import render_home_page, render_privacy_page, render_terms_pa
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
+async def _run_in_process_scheduler_loop(settings: Settings) -> None:
+    """In-process scheduler loop gated by a Redis leader lock."""
+    import structlog
+
+    log = structlog.get_logger("app.main")
+    await asyncio.sleep(15)  # initial warmup delay
+    while True:
+        try:
+            redis_conn = get_redis()
+            acquired = True
+            if redis_conn is not None:
+                lock_ttl = max(60, settings.IN_PROCESS_SYNC_INTERVAL_SECONDS - 5)
+                acquired = bool(
+                    await redis_conn.set("scheduler:leader_lock", "1", ex=lock_ttl, nx=True)
+                )
+            if acquired:
+                await run_direct_sync_cycle()
+            else:
+                log.debug("in_process_scheduler_skipped_not_leader")
+        except asyncio.CancelledError:
+            break
+        except Exception as loop_exc:
+            log.error("in_process_scheduler_loop_error", error=str(loop_exc))
+        await asyncio.sleep(settings.IN_PROCESS_SYNC_INTERVAL_SECONDS)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     """Application startup and shutdown lifespan management."""
@@ -83,26 +109,34 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as exc:
             logger.error("telegram_webhook_startup_error", error=str(exc))
 
-    # Free-tier In-Process Scheduler (runs periodic inbox sync inside Web Service)
+    # Free-tier In-Process Scheduler (runs inside Web Service only when no worker is active)
     sync_task: asyncio.Task[None] | None = None
     if settings.ENABLE_IN_PROCESS_SCHEDULER and settings.ENVIRONMENT != "test":
-
-        async def _background_scheduler_loop() -> None:
-            await asyncio.sleep(15)  # initial warmup delay
-            while True:
-                try:
-                    await run_direct_sync_cycle()
-                except asyncio.CancelledError:
-                    break
-                except Exception as loop_exc:
-                    logger.error("in_process_scheduler_loop_error", error=str(loop_exc))
-                await asyncio.sleep(settings.IN_PROCESS_SYNC_INTERVAL_SECONDS)
-
-        sync_task = asyncio.create_task(_background_scheduler_loop())
-        logger.info(
-            "in_process_scheduler_started",
-            interval_seconds=settings.IN_PROCESS_SYNC_INTERVAL_SECONDS,
-        )
+        redis_conn = get_redis()
+        if redis_conn is not None:
+            worker_active = False
+            with suppress(Exception):
+                worker_active = bool(await redis_conn.get("scheduler:worker_active"))
+            if worker_active:
+                logger.error(
+                    "dual_scheduler_conflict_detected",
+                    message="ARQ worker is active while ENABLE_IN_PROCESS_SCHEDULER=true",
+                )
+                if settings.ENVIRONMENT in ("staging", "production"):
+                    raise RuntimeError(
+                        "Cannot start in-process scheduler while ARQ worker is active"
+                    )
+                # In development, refuse to start the duplicate scheduler
+                sync_task = None
+            else:
+                sync_task = asyncio.create_task(_run_in_process_scheduler_loop(settings))
+        else:
+            sync_task = asyncio.create_task(_run_in_process_scheduler_loop(settings))
+        if sync_task is not None:
+            logger.info(
+                "in_process_scheduler_started",
+                interval_seconds=settings.IN_PROCESS_SYNC_INTERVAL_SECONDS,
+            )
 
     yield
 

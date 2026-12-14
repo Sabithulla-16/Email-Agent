@@ -15,7 +15,6 @@ from app.db.repos.email_repo import EmailRepo
 from app.db.repos.rule_repo import RuleRepo
 from app.db.repos.telegram_repo import TelegramRepo
 from app.db.repos.user_repo import UserRepo
-from app.models.db import UserUpdate
 from app.services.approval_service import ApprovalService
 from app.services.auth_service import AuthService
 from app.services.digest_service import (
@@ -35,7 +34,23 @@ async def startup(ctx: dict[str, Any]) -> None:
     """Initialize Supabase client, repositories, and domain services in ARQ context."""
     settings = get_settings()
     validate_startup_config(settings)
+    if settings.ENABLE_IN_PROCESS_SCHEDULER:
+        logger.error(
+            "dual_scheduler_conflict_detected",
+            message="ARQ worker started while ENABLE_IN_PROCESS_SCHEDULER=true",
+        )
+        if settings.ENVIRONMENT in ("staging", "production"):
+            raise RuntimeError(
+                "ENABLE_IN_PROCESS_SCHEDULER must be false when running the ARQ worker"
+            )
     ctx["settings"] = settings
+
+    redis = ctx.get("redis")
+    if redis is not None:
+        from contextlib import suppress
+
+        with suppress(Exception):
+            await redis.setex("scheduler:worker_active", 600, "1")
 
     await init_supabase(settings)
     client = get_supabase()
@@ -219,60 +234,85 @@ async def run_user_digest(ctx: dict[str, Any], user_id: str) -> dict[str, Any]:
 async def scheduler_cron_job(ctx: dict[str, Any]) -> dict[str, Any]:
     """Periodic 5-minute scheduler.
 
-    Claims due users, advances schedules, and enqueues deterministic jobs.
+    Claims due users in batches, atomically advances digest slots, and enqueues jobs.
     """
     user_repo: UserRepo = ctx["user_repo"]
     redis = ctx.get("redis")
-
-    # Claim due users with atomic FOR UPDATE SKIP LOCKED
-    due_users = await user_repo.claim_due_users(limit=20)
-    claimed_count = len(due_users)
     now = datetime.now(UTC)
 
+    if redis:
+        from contextlib import suppress
+
+        with suppress(Exception):
+            await redis.setex("scheduler:worker_active", 600, "1")
+
     telegram_repo = ctx.get("telegram_repo")
-    for user in due_users:
-        if not (user.prefs and user.prefs.get("groq_api_key_encrypted")):
-            logger.debug("worker_cron_skipped_missing_groq_key", user_id=str(user.id))
-            continue
+    claimed_count = 0
+    seen_ids: set[str] = set()
+    batch_limit = 50
 
-        if telegram_repo is not None:
-            get_link_fn = getattr(telegram_repo, "get_link_by_user_id", None)
-            if inspect.iscoroutinefunction(get_link_fn):
-                tg_link = await get_link_fn(user.id)
-                if not tg_link or not tg_link.is_active:
-                    logger.debug("worker_sync_skipped_user_disconnected", user_id=str(user.id))
-                    continue
+    for _ in range(20):
+        due_users = await user_repo.claim_due_users(limit=batch_limit)
+        if not due_users:
+            break
+        new_in_batch = [u for u in due_users if str(u.id) not in seen_ids]
+        if not new_in_batch:
+            break
 
-        # 1. Calculate next wall-clock digest slot (9 AM / 3 PM / 9 PM) in user timezone
-        user_tz = user.timezone if user.timezone and user.timezone != "UTC" else "Asia/Kolkata"
-        next_digest = compute_next_digest_time(
-            digest_time=user.digest_time,
-            user_timezone=user_tz,
-            now=now,
-            digest_slots=DEFAULT_DIGEST_SLOTS,
-        )
-        await user_repo.update_user(
-            user.id,
-            UserUpdate(next_digest_at=next_digest),
-        )
+        for user in new_in_batch:
+            uid_str = str(user.id)
+            seen_ids.add(uid_str)
 
-        # 2. Enqueue digest job with slot-specific deterministic job ID
-        digest_job_id = f"digest_{user.id}_{now.strftime('%Y%m%d%H%M')}"
-        if redis:
-            await redis.enqueue_job(
-                "run_user_digest",
-                str(user.id),
-                _job_id=digest_job_id,
+            if not (user.prefs and user.prefs.get("groq_api_key_encrypted")):
+                logger.debug("worker_cron_skipped_missing_groq_key", user_id=uid_str)
+                continue
+
+            if telegram_repo is not None:
+                get_link_fn = getattr(telegram_repo, "get_link_by_user_id", None)
+                if inspect.iscoroutinefunction(get_link_fn):
+                    tg_link = await get_link_fn(user.id)
+                    if not tg_link or not tg_link.is_active:
+                        logger.debug("worker_sync_skipped_user_disconnected", user_id=uid_str)
+                        continue
+
+            # 1. Atomically claim digest slot before enqueuing
+            user_tz = user.timezone if user.timezone and user.timezone != "UTC" else "Asia/Kolkata"
+            next_digest = compute_next_digest_time(
+                digest_time=user.digest_time,
+                user_timezone=user_tz,
+                now=now,
+                digest_slots=DEFAULT_DIGEST_SLOTS,
             )
-
-        # 3. Enqueue hourly sync job with deterministic job ID
-        sync_job_id = f"sync_{user.id}_{now.strftime('%Y%m%d%H')}"
-        if redis:
-            await redis.enqueue_job(
-                "run_user_sync_pipeline",
-                str(user.id),
-                _job_id=sync_job_id,
+            slot_claimed = await user_repo.claim_user_digest_slot(
+                user.id,
+                due_before=now,
+                next_digest_at=next_digest,
             )
+            if not slot_claimed:
+                continue
+
+            claimed_count += 1
+
+            # 2. Enqueue digest job with slot-specific deterministic job ID
+            digest_job_id = f"digest_{user.id}_{now.strftime('%Y%m%d%H%M')}"
+            if redis:
+                await redis.enqueue_job(
+                    "run_user_digest",
+                    uid_str,
+                    _job_id=digest_job_id,
+                )
+
+            # 3. Enqueue hourly sync job with deterministic job ID
+            sync_job_id = f"sync_{user.id}_{now.strftime('%Y%m%d%H')}"
+            if redis:
+                await redis.enqueue_job(
+                    "run_user_sync_pipeline",
+                    uid_str,
+                    _job_id=sync_job_id,
+                )
+
+        if len(due_users) < batch_limit:
+            break
 
     # Dispatch any due user-scheduled outbound emails
     try:

@@ -160,9 +160,9 @@ class Settings(BaseSettings):
     FEATURE_SMART_ACTIONS: bool = True
     FEATURE_INBOX_QA: bool = True
 
-    # Free-tier In-Process Scheduler (runs inside Web Service without paid worker)
+    # Free-tier In-Process Scheduler (enable only when no ARQ worker is deployed)
     ENABLE_IN_PROCESS_SCHEDULER: bool = Field(
-        default=True,
+        default=False,
         description="Run periodic inbox sync inside the web service process",
     )
     IN_PROCESS_SYNC_INTERVAL_SECONDS: int = Field(

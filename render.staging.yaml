@@ -17,6 +17,8 @@ services:
         value: staging
       - key: TELEGRAM_MODE
         value: webhook
+      - key: ENABLE_IN_PROCESS_SCHEDULER
+        value: "false"
       - key: REDIS_URL
         fromService:
           type: keyvalue
