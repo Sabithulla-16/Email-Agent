@@ -837,6 +837,11 @@ __HEADER__
           or the API.
         </li>
         <li>
+          To generate summaries and reply drafts, Groq receives sender information, subject,
+          timestamp, and redacted email body content for inference processing using your
+          configured API key.
+        </li>
+        <li>
           We do <strong>not</strong> sell your personal data, share it with advertisers,
           or use your Gmail data to train third-party AI models.
         </li>
