@@ -16,6 +16,7 @@ async def test_retention_service_pruning():
     mock_table = MagicMock()
     mock_update_chain = MagicMock()
     mock_update_chain.lt = MagicMock(return_value=mock_update_chain)
+    mock_update_chain.eq = MagicMock(return_value=mock_update_chain)
     mock_update_chain.neq = MagicMock(return_value=mock_update_chain)
     mock_update_chain.execute = AsyncMock(
         return_value=MagicMock(data=[{"id": "email-1"}, {"id": "email-2"}])

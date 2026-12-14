@@ -80,9 +80,9 @@ def test_validate_startup_config_production_valid() -> None:
         APP_SECRET_KEY="a" * 32,
         TOKEN_ENCRYPTION_KEY="prod-test-encryption-key-32-byte",
         SUPABASE_URL="https://project.supabase.co",
-        SUPABASE_SECRET_KEY="real_secret_role_key_value",
+        SUPABASE_SECRET_KEY="real_secret_role_key_value_at_least_32_chars",
         REDIS_URL="rediss://default:password@host:6379",
-        GROQ_API_KEY="real_groq_production_key",
+        GROQ_API_KEY="real_groq_production_key_at_least_32_chars",
         GOOGLE_CLIENT_ID="real-client-id.apps.googleusercontent.com",
         GOOGLE_CLIENT_SECRET="real-client-secret-val",
         GOOGLE_REDIRECT_URI="https://email-agent.onrender.com/api/v1/auth/google/callback",
@@ -90,6 +90,7 @@ def test_validate_startup_config_production_valid() -> None:
         TELEGRAM_BOT_TOKEN="987654321:AAECorrectProductionToken",
         TELEGRAM_MODE="webhook",
         TELEGRAM_WEBHOOK_SECRET="secure_random_telegram_webhook_secret_12345",
+        CRON_SECRET="secure_random_cron_secret_at_least_32_chars",
     )
     # Should not raise
     validate_startup_config(good_prod_settings)

@@ -168,11 +168,18 @@ async def test_security_headers_and_hsts_environment_behavior() -> None:
 
     prod_settings = Settings(
         ENVIRONMENT="production",
+        PUBLIC_BASE_URL="https://email-agent.onrender.com",
+        GOOGLE_CLIENT_ID="real-client-id.apps.googleusercontent.com",
+        GOOGLE_CLIENT_SECRET="real-client-secret-val",
+        GOOGLE_REDIRECT_URI="https://email-agent.onrender.com/api/v1/auth/google/callback",
+        TELEGRAM_BOT_TOKEN="987654321:AAECorrectProductionToken",
         APP_SECRET_KEY="prod-app-secret-key-at-least-32-chars!!",
         TOKEN_ENCRYPTION_KEY="prod-aes-key-32-characters-exact",
+        SUPABASE_URL="https://project.supabase.co",
         SUPABASE_SECRET_KEY="prod-supabase-secret-key-at-least-32-ch",
         GROQ_API_KEY="prod-groq-api-key-at-least-32-chars!!",
         TELEGRAM_WEBHOOK_SECRET="prod-telegram-webhook-secret-32-ch!",
+        CRON_SECRET="prod-cron-secret-key-at-least-32-chars!",
     )
     prod_app = create_app(prod_settings)
     with patch("app.core.middleware.get_settings", return_value=prod_settings):

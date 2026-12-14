@@ -38,11 +38,11 @@ def verify_cron_auth(
     if not token and authorization and authorization.lower().startswith("bearer "):
         token = authorization.split(" ", 1)[1].strip()
 
-    expected_cron_secret = (
-        settings.CRON_SECRET.get_secret_value()
-        if settings.CRON_SECRET
-        else settings.APP_SECRET_KEY.get_secret_value()
-    )
+    expected_cron_secret = settings.CRON_SECRET.get_secret_value() if settings.CRON_SECRET else ""
+    if not expected_cron_secret:
+        if settings.ENVIRONMENT in ("staging", "production"):
+            raise ForbiddenError("CRON_SECRET is not configured")
+        expected_cron_secret = settings.APP_SECRET_KEY.get_secret_value()
 
     if not token or not hmac.compare_digest(token, expected_cron_secret):
         raise ForbiddenError("Invalid or missing cron secret authorization token")

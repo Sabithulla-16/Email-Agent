@@ -4,10 +4,12 @@ import redis.asyncio as aioredis
 import structlog
 
 from app.core.config import Settings, get_settings
+from app.core.metrics import get_metrics_registry
 
 logger = structlog.get_logger("app.queue.redis")
 
 _redis_pool: aioredis.Redis | None = None
+_consecutive_failures: int = 0
 
 
 async def init_redis(settings: Settings | None = None) -> aioredis.Redis:
@@ -41,14 +43,41 @@ async def close_redis() -> None:
 
 
 async def check_redis_health() -> tuple[bool, str]:
-    """Check connectivity to Redis server."""
+    """Check connectivity to Redis server with failure counting and CRITICAL alerting."""
+    global _consecutive_failures
     if _redis_pool is None:
+        _consecutive_failures += 1
+        get_metrics_registry().record_redis_failure()
+        logger.error(
+            "redis_health_check_failed",
+            consecutive_failures=_consecutive_failures,
+            error="Redis pool not initialized",
+        )
+        if _consecutive_failures >= 3:
+            logger.critical(
+                "redis_down_alert",
+                consecutive_failures=_consecutive_failures,
+                error="Redis pool not initialized",
+            )
         return False, "Redis pool not initialized"
     try:
         pong = await _redis_pool.ping()
         if pong:
+            _consecutive_failures = 0
             return True, "connected"
-        return False, "unexpected ping response"
+        raise RuntimeError("unexpected ping response")
     except Exception as exc:
-        logger.warning("redis_health_check_failed", error=str(exc))
+        _consecutive_failures += 1
+        get_metrics_registry().record_redis_failure()
+        logger.error(
+            "redis_health_check_failed",
+            consecutive_failures=_consecutive_failures,
+            error=str(exc),
+        )
+        if _consecutive_failures >= 3:
+            logger.critical(
+                "redis_down_alert",
+                consecutive_failures=_consecutive_failures,
+                error=str(exc),
+            )
         return False, str(exc)

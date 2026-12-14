@@ -15,12 +15,12 @@ Tracks every issue ID from `PRODUCTION_REMEDIATION_PLAN.md` across Phase 1, Phas
 | MEDIUM-5 | Silent 50-user scheduler ceiling | done | `fix/wp3-single-scheduler-atomic-digest` | `tests/test_wp3_scheduler.py` |
 | HIGH-4 | Replies go to unvalidated Reply-To | done | `fix/wp4-reply-to-and-telegram-chat` | `tests/test_wp4_reply_to_and_telegram.py` |
 | MEDIUM-8 | Telegram auth by chat ID only; no chat-type check | done | `fix/wp4-reply-to-and-telegram-chat` | `tests/test_wp4_reply_to_and_telegram.py` |
-| MEDIUM-2 | Retention never runs automatically | pending | — | — |
-| MEDIUM-3 | Retention writes plaintext into encrypted column | pending | — | — |
-| MEDIUM-1 | Cron secret falls back to app secret | pending | — | — |
-| LOW-1 | Blueprints omit required env vars | pending | — | — |
-| B-Fix7 | Hardened startup validation | pending | — | — |
-| B-Fix6 | Redis health alerting | pending | — | — |
+| MEDIUM-2 | Retention never runs automatically | done | `fix/wp5-6-7-retention-config-redis` | `tests/test_wp5_6_7.py` |
+| MEDIUM-3 | Retention writes plaintext into encrypted column | done | `fix/wp5-6-7-retention-config-redis` | `tests/test_wp5_6_7.py` |
+| MEDIUM-1 | Cron secret falls back to app secret | done | `fix/wp5-6-7-retention-config-redis` | `tests/test_wp5_6_7.py` |
+| LOW-1 | Blueprints omit required env vars | done | `fix/wp5-6-7-retention-config-redis` | `tests/test_wp5_6_7.py` |
+| B-Fix7 | Hardened startup validation | done | `fix/wp5-6-7-retention-config-redis` | `tests/test_wp5_6_7.py` |
+| B-Fix6 | Redis health alerting | done | `fix/wp5-6-7-retention-config-redis` | `tests/test_wp5_6_7.py` |
 | B-Fix5 | Dependency audit in CI | pending | — | — |
 | B-Fix8 | Deterministic installs / lockfile check | pending | — | — |
 | LOW-18 | Dependabot PRs | pending | — | — |

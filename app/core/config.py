@@ -192,20 +192,40 @@ class Settings(BaseSettings):
         return self.ENVIRONMENT == "production"
 
 
-def validate_startup_config(settings: Settings) -> None:
-    """Validate all required environment variables for deployment.
+_ALLOWED_ENVIRONMENTS = frozenset({"development", "test", "staging", "production"})
+_PLACEHOLDER_MARKERS = ("insecure", "dummy", "mock", "changeme", "placeholder", "your_")
+_LOCAL_HOSTS = ("http://localhost", "https://localhost", "http://127.0.0.1", "http://testserver")
 
-    Fails fast with a detailed error message if any required environment variable
-    is missing or insecure in staging or production environments.
-    """
-    if not (settings.is_production or settings.ENVIRONMENT == "staging"):
+
+def _is_weak_secret(val: str, min_len: int = 32) -> bool:
+    if not val or len(val) < min_len:
+        return True
+    lowered = val.lower()
+    return any(marker in lowered for marker in _PLACEHOLDER_MARKERS)
+
+
+def validate_startup_config(settings: Settings) -> None:
+    """Fail fast on unknown ENVIRONMENT, dev-bypass URLs, or weak secrets in staging/prod."""
+    if settings.ENVIRONMENT not in _ALLOWED_ENVIRONMENTS:
+        raise RuntimeError(
+            f"Invalid ENVIRONMENT={settings.ENVIRONMENT!r}. "
+            f"Allowed values: {sorted(_ALLOWED_ENVIRONMENTS)}"
+        )
+
+    if settings.ENVIRONMENT in ("development", "test"):
+        base_url = settings.PUBLIC_BASE_URL.strip().lower()
+        if base_url and not any(base_url.startswith(prefix) for prefix in _LOCAL_HOSTS):
+            raise RuntimeError(
+                f"Refusing to boot with ENVIRONMENT={settings.ENVIRONMENT!r} "
+                f"and non-local PUBLIC_BASE_URL={settings.PUBLIC_BASE_URL!r}"
+            )
         return
 
     errors: list[str] = []
 
     # 1. APP_SECRET_KEY
     app_sec = settings.APP_SECRET_KEY.get_secret_value() if settings.APP_SECRET_KEY else ""
-    if not app_sec or len(app_sec) < 32 or "insecure" in app_sec.lower():
+    if _is_weak_secret(app_sec):
         errors.append("APP_SECRET_KEY: Must be a secure random string of at least 32 characters.")
 
     # 2. TOKEN_ENCRYPTION_KEY
@@ -216,9 +236,10 @@ def validate_startup_config(settings: Settings) -> None:
         not tok_sec
         or len(tok_sec.encode("utf-8")) != 32
         or tok_sec == "01234567890123456789012345678901"
+        or _is_weak_secret(tok_sec, min_len=32)
     ):
         errors.append(
-            "TOKEN_ENCRYPTION_KEY: Must be a unique 32-byte key (not the local dev default)."
+            "TOKEN_ENCRYPTION_KEY: Must be a unique 32-byte key (not a placeholder/default)."
         )
 
     # 3. SUPABASE_URL & SUPABASE_SECRET_KEY
@@ -233,8 +254,8 @@ def validate_startup_config(settings: Settings) -> None:
     sup_key = (
         settings.SUPABASE_SECRET_KEY.get_secret_value() if settings.SUPABASE_SECRET_KEY else ""
     )
-    if not sup_key or "dummy" in sup_key.lower():
-        errors.append("SUPABASE_SECRET_KEY: Required and cannot be a dummy placeholder.")
+    if _is_weak_secret(sup_key):
+        errors.append("SUPABASE_SECRET_KEY: Required (>= 32 chars) and cannot be a placeholder.")
 
     # 4. REDIS_URL
     if not settings.REDIS_URL or not (
@@ -244,8 +265,8 @@ def validate_startup_config(settings: Settings) -> None:
 
     # 5. GROQ_API_KEY
     groq_k = settings.GROQ_API_KEY.get_secret_value() if settings.GROQ_API_KEY else ""
-    if not groq_k or "mock" in groq_k.lower():
-        errors.append("GROQ_API_KEY: Required and cannot be a mock placeholder.")
+    if _is_weak_secret(groq_k):
+        errors.append("GROQ_API_KEY: Required (>= 32 chars) and cannot be a placeholder.")
 
     # 6. GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI
     if not settings.GOOGLE_CLIENT_ID or "mock" in settings.GOOGLE_CLIENT_ID.lower():
@@ -276,11 +297,21 @@ def validate_startup_config(settings: Settings) -> None:
             if settings.TELEGRAM_WEBHOOK_SECRET
             else ""
         )
-        if not wh_sec or "mock" in wh_sec.lower():
+        if _is_weak_secret(wh_sec):
             errors.append(
-                "TELEGRAM_WEBHOOK_SECRET: Required when TELEGRAM_MODE=webhook "
-                "and cannot be a mock placeholder."
+                "TELEGRAM_WEBHOOK_SECRET: Required (>= 32 chars) when TELEGRAM_MODE=webhook."
             )
+
+    # 9. CRON_SECRET (mandatory in staging & production)
+    cron_sec = settings.CRON_SECRET.get_secret_value() if settings.CRON_SECRET else ""
+    if _is_weak_secret(cron_sec):
+        errors.append("CRON_SECRET: Required (>= 32 chars) in staging and production.")
+
+    # 10. METRICS_TOKEN (mandatory when METRICS_ENABLED=True)
+    if settings.METRICS_ENABLED:
+        met_sec = settings.METRICS_TOKEN.get_secret_value() if settings.METRICS_TOKEN else ""
+        if _is_weak_secret(met_sec):
+            errors.append("METRICS_TOKEN: Required (>= 32 chars) when METRICS_ENABLED=true.")
 
     if errors:
         bullet_list = "\n  - " + "\n  - ".join(errors)

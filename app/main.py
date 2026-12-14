@@ -2,6 +2,7 @@
 
 import asyncio
 import hmac
+import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
@@ -154,6 +155,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
 def create_app(settings: Settings | None = None) -> FastAPI:
     """FastAPI application factory."""
     cfg = settings or get_settings()
+    validate_startup_config(cfg)
 
     app = FastAPI(
         title="Email Agent API",
@@ -193,17 +195,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             redis = get_redis()
             if redis and redis_ok:
-                mem_info = await redis.info("memory")
-                if isinstance(mem_info, dict):
-                    used = int(mem_info.get("used_memory", 0))
-                    max_mem = int(mem_info.get("maxmemory", 0))
-                    if max_mem > 0:
-                        redis_mem_pct = round((used / max_mem) * 100.0, 2)
-                        if redis_mem_pct >= 80.0:
-                            redis_mem_warning = True
-                            get_logger("app.main").warning(
-                                "redis_memory_high_usage", used_pct=redis_mem_pct
-                            )
+                now_mono = time.monotonic()
+                cached = getattr(root_readyz, "_mem_cache", None)
+                if cached is not None and now_mono - cached[0] < 10.0:
+                    redis_mem_pct, redis_mem_warning = cached[1], cached[2]
+                else:
+                    mem_info = await redis.info("memory")
+                    if isinstance(mem_info, dict):
+                        used = int(mem_info.get("used_memory", 0))
+                        max_mem = int(mem_info.get("maxmemory", 0))
+                        if max_mem > 0:
+                            redis_mem_pct = round((used / max_mem) * 100.0, 2)
+                            if redis_mem_pct >= 80.0:
+                                redis_mem_warning = True
+                                get_logger("app.main").warning(
+                                    "redis_memory_high_usage", used_pct=redis_mem_pct
+                                )
+                    root_readyz._mem_cache = (now_mono, redis_mem_pct, redis_mem_warning)  # type: ignore[attr-defined]
                 hb = await redis.get("scheduler:heartbeat")
                 scheduler_status = "healthy" if hb else "stale"
         except Exception:

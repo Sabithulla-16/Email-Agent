@@ -24,6 +24,7 @@ from app.services.digest_service import (
 )
 from app.services.groq_service import GroqService
 from app.services.notification_service import NotificationService
+from app.services.retention_service import RetentionService
 from app.services.scheduled_email_service import ScheduledEmailService
 from app.services.sync_service import SyncService
 
@@ -331,12 +332,21 @@ async def scheduler_cron_job(ctx: dict[str, Any]) -> dict[str, Any]:
     return {"claimed_users": claimed_count}
 
 
+async def retention_cron_job(ctx: dict[str, Any]) -> dict[str, int]:
+    """Daily retention cleanup cron job."""
+    svc = RetentionService(client=get_supabase(), settings=ctx.get("settings"))
+    return await svc.run_daily_cleanup()
+
+
 # -----------------------------------------------------------------------------
 # Worker Settings Class for CLI execution: `arq app.queue.worker.WorkerSettings`
 # -----------------------------------------------------------------------------
 class WorkerSettings:
-    functions = [run_user_sync_pipeline, run_user_digest, scheduler_cron_job]
-    cron_jobs = [cron(scheduler_cron_job, minute=set(range(0, 60, 5)))]
+    functions = [run_user_sync_pipeline, run_user_digest, scheduler_cron_job, retention_cron_job]
+    cron_jobs = [
+        cron(scheduler_cron_job, minute=set(range(0, 60, 5))),
+        cron(retention_cron_job, hour={3}, minute={0}),
+    ]
     redis_settings = RedisSettings.from_dsn(get_settings().REDIS_URL)
     max_tries = 3
     retry_jobs = True

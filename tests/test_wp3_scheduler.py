@@ -35,12 +35,17 @@ async def test_worker_startup_refuses_in_process_scheduler_in_production() -> No
         ENVIRONMENT="production",
         ENABLE_IN_PROCESS_SCHEDULER=True,
         PUBLIC_BASE_URL="https://example.onrender.com",
+        GOOGLE_CLIENT_ID="real-client-id.apps.googleusercontent.com",
+        GOOGLE_CLIENT_SECRET="real-client-secret-val",
         GOOGLE_REDIRECT_URI="https://example.onrender.com/api/v1/auth/google/callback",
+        TELEGRAM_BOT_TOKEN="987654321:AAECorrectProductionToken",
+        SUPABASE_URL="https://project.supabase.co",
         APP_SECRET_KEY="prod-app-secret-key-at-least-32-chars!!",
         TOKEN_ENCRYPTION_KEY="prod-aes-key-32-characters-exact",
         SUPABASE_SECRET_KEY="prod-supabase-secret-key-at-least-32-ch",
         GROQ_API_KEY="prod-groq-api-key-at-least-32-chars!!",
         TELEGRAM_WEBHOOK_SECRET="prod-telegram-webhook-secret-32-ch!",
+        CRON_SECRET="prod-cron-secret-key-at-least-32-chars!",
     )
     with (
         patch("app.queue.worker.get_settings", return_value=prod_settings),
@@ -59,12 +64,17 @@ async def test_lifespan_refuses_in_process_scheduler_when_worker_active() -> Non
         ENABLE_IN_PROCESS_SCHEDULER=True,
         TELEGRAM_MODE="polling",
         PUBLIC_BASE_URL="https://example.onrender.com",
+        GOOGLE_CLIENT_ID="real-client-id.apps.googleusercontent.com",
+        GOOGLE_CLIENT_SECRET="real-client-secret-val",
         GOOGLE_REDIRECT_URI="https://example.onrender.com/api/v1/auth/google/callback",
+        TELEGRAM_BOT_TOKEN="987654321:AAECorrectProductionToken",
+        SUPABASE_URL="https://project.supabase.co",
         APP_SECRET_KEY="prod-app-secret-key-at-least-32-chars!!",
         TOKEN_ENCRYPTION_KEY="prod-aes-key-32-characters-exact",
         SUPABASE_SECRET_KEY="prod-supabase-secret-key-at-least-32-ch",
         GROQ_API_KEY="prod-groq-api-key-at-least-32-chars!!",
         TELEGRAM_WEBHOOK_SECRET="prod-telegram-webhook-secret-32-ch!",
+        CRON_SECRET="prod-cron-secret-key-at-least-32-chars!",
     )
     fake_redis = MagicMock()
     fake_redis.get = AsyncMock(return_value=b"1")

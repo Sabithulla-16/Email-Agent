@@ -12,6 +12,11 @@ class MetricsRegistry:
         self._http_requests: dict[tuple[str, str, int], int] = defaultdict(int)
         self._http_duration_sum: dict[tuple[str, str], float] = defaultdict(float)
         self._http_duration_count: dict[tuple[str, str], int] = defaultdict(int)
+        self._redis_health_check_failures: int = 0
+
+    def record_redis_failure(self) -> None:
+        with self._lock:
+            self._redis_health_check_failures += 1
 
     def record_http(
         self, method: str, route_template: str, status_code: int, duration_s: float
@@ -54,6 +59,13 @@ class MetricsRegistry:
                     f'http_request_duration_seconds_count{{method="{method}",'
                     f'route="{route}"}} {val}'
                 )
+            lines.extend(
+                [
+                    "# HELP redis_health_check_failures_total Total failed Redis health checks.",
+                    "# TYPE redis_health_check_failures_total counter",
+                    f"redis_health_check_failures_total {self._redis_health_check_failures}",
+                ]
+            )
         return "\n".join(lines) + "\n"
 
 
