@@ -45,7 +45,9 @@ async def google_auth_start(
         client_state = "web"
     # Embed encrypted verifier in signed state so callback works even if browser drops cookies
     state = auth_service.create_signed_state(code_verifier=verifier, client_state=client_state)
-    auth_url = auth_service.build_authorization_url(code_challenge=challenge, state=state)
+    auth_url = auth_service.build_authorization_url(
+        code_challenge=challenge, state=state, prompt_consent=True
+    )
 
     # Store code_verifier in short-lived HttpOnly cookie (10 min)
     cookie_kwargs = {
@@ -191,6 +193,9 @@ async def google_auth_callback(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Gmail Connected — Email Agent</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="apple-touch-icon" href="/app-icon.png">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
     :root {{

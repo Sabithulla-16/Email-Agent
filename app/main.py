@@ -3,9 +3,11 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 
 import sentry_sdk
 from fastapi import FastAPI, Response, status
+from fastapi.responses import FileResponse, HTMLResponse
 
 from app.api.v1.router import api_router
 from app.core.config import Settings, get_settings, validate_startup_config
@@ -15,6 +17,9 @@ from app.db.client import check_supabase_health, close_supabase, init_supabase
 from app.queue.redis import check_redis_health, close_redis, init_redis
 from app.services.scheduler_runner import run_direct_sync_cycle
 from app.services.telegram_client import TelegramClient
+from app.web_pages import render_home_page, render_privacy_page, render_terms_page
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 @asynccontextmanager
@@ -161,6 +166,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 },
             },
         }
+
+    # Public landing, legal, and icon routes (for Google OAuth Branding & favicons)
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    async def home_page() -> HTMLResponse:
+        return HTMLResponse(content=render_home_page(cfg.TELEGRAM_BOT_USERNAME))
+
+    @app.get("/privacy", response_class=HTMLResponse, include_in_schema=False)
+    async def privacy_page() -> HTMLResponse:
+        return HTMLResponse(content=render_privacy_page(cfg.TELEGRAM_BOT_USERNAME))
+
+    @app.get("/terms", response_class=HTMLResponse, include_in_schema=False)
+    async def terms_page() -> HTMLResponse:
+        return HTMLResponse(content=render_terms_page(cfg.TELEGRAM_BOT_USERNAME))
+
+    @app.get("/favicon.svg", include_in_schema=False)
+    async def favicon_svg() -> FileResponse:
+        return FileResponse(STATIC_DIR / "favicon.svg", media_type="image/svg+xml")
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon_ico() -> FileResponse:
+        return FileResponse(STATIC_DIR / "favicon.ico", media_type="image/x-icon")
+
+    @app.get("/app-icon.png", include_in_schema=False)
+    async def app_icon_png() -> FileResponse:
+        return FileResponse(STATIC_DIR / "app-icon.png", media_type="image/png")
 
     # API v1 routes
     app.include_router(api_router)

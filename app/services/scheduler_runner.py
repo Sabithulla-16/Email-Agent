@@ -10,6 +10,7 @@ from typing import Any
 import structlog
 
 from app.core.config import get_settings
+from app.core.errors import ConflictError
 from app.db.client import get_supabase
 from app.db.repos.draft_repo import DraftRepo
 from app.db.repos.email_repo import EmailRepo
@@ -154,6 +155,8 @@ async def run_direct_sync_cycle(target_user_id: str | None = None) -> dict[str, 
                     digest_slots=DEFAULT_DIGEST_SLOTS,
                 )
                 await user_repo.update_user(user.id, UserUpdate(next_digest_at=next_digest))
+        except ConflictError:
+            logger.info("direct_sync_user_skipped_locked", user_id=str(user.id))
         except Exception as exc:
             logger.error(
                 "direct_sync_user_failed",
