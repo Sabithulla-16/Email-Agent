@@ -124,9 +124,38 @@ class Settings(BaseSettings):
     # Email Sync & Processing Configuration
     SYNC_LOOKBACK_DAYS: int = 3
     SYNC_LOCK_TTL_SECONDS: int = 300
+    SYNC_MAX_RESULTS: int = 50
+    SYNC_DAILY_CAP: int = 120
     DRAFT_EXPIRY_HOURS: int = 48
     EMBEDDING_DIMENSION: int = 384
     EMAIL_BODY_MAX_CHARS: int = 15000
+
+    # Rate Limiting & LLM Cost Caps
+    LLM_DAILY_CALL_CAP: int = 150
+    RATE_LIMIT_AUTH_PER_MIN: int = 20
+    RATE_LIMIT_SYNC_PER_HOUR: int = 15
+    RATE_LIMIT_QA_PER_HOUR: int = 40
+    RATE_LIMIT_DRAFT_PER_HOUR: int = 60
+
+    # Telegram Webhook IP Allowlist (secondary control; secret token is primary)
+    TELEGRAM_IP_ALLOWLIST_ENABLED: bool = False
+    TELEGRAM_IP_ALLOWLIST_LOG_ONLY: bool = True
+    TRUSTED_PROXY_IPS: list[str] | str = [
+        "127.0.0.1/32",
+        "::1/128",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+    ]
+
+    # Prometheus Metrics (/metrics)
+    METRICS_ENABLED: bool = False
+    METRICS_TOKEN: SecretStr | None = None
+
+    # Feature Flags
+    FEATURE_VOICE_BRIEFING: bool = True
+    FEATURE_SMART_ACTIONS: bool = True
+    FEATURE_INBOX_QA: bool = True
 
     # Free-tier In-Process Scheduler (runs inside Web Service without paid worker)
     ENABLE_IN_PROCESS_SCHEDULER: bool = Field(
@@ -141,7 +170,7 @@ class Settings(BaseSettings):
     # Sentry Error Tracking (Optional)
     SENTRY_DSN: SecretStr | None = None
 
-    @field_validator("CORS_ORIGINS", mode="before")
+    @field_validator("CORS_ORIGINS", "TRUSTED_PROXY_IPS", mode="before")
     @classmethod
     def assemble_cors_origins(cls, v: str | list[str]) -> list[str]:
         if isinstance(v, str) and not v.startswith("["):
@@ -149,6 +178,11 @@ class Settings(BaseSettings):
         if isinstance(v, list):
             return v
         return []
+
+    def is_feature_enabled(self, flag_name: str) -> bool:
+        """Check an env-backed feature flag by name (e.g. 'voice_briefing')."""
+        attr = f"FEATURE_{flag_name.upper()}"
+        return bool(getattr(self, attr, False))
 
     @property
     def is_production(self) -> bool:

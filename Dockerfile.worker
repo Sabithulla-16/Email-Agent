@@ -13,7 +13,7 @@ RUN uv venv /opt/venv --python 3.12 && \
 COPY app ./app
 RUN uv pip install --no-cache -e .
 
-FROM python:3.12-slim-bookworm AS runner
+FROM python:3.12.8-slim-bookworm AS runner
 
 WORKDIR /app
 

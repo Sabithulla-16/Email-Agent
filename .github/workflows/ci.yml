@@ -43,4 +43,4 @@ jobs:
 
       - name: Security Vulnerability Scan (pip-audit)
         run: |
-          uv run pip-audit --desc on || true
+          uv run pip-audit --desc on

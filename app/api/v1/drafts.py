@@ -14,7 +14,9 @@ from app.api.deps import (
     get_user_repo,
     verify_csrf,
 )
+from app.core.config import get_settings
 from app.core.errors import NotFoundError
+from app.core.rate_limit import check_rate_limit, rate_limit_draft
 from app.db.repos.draft_repo import DraftRepo
 from app.db.repos.email_repo import EmailRepo
 from app.db.repos.user_repo import UserRepo
@@ -158,7 +160,7 @@ async def reject_draft(
 @router.post(
     "/{draft_id}/revise",
     response_model=DraftDetailResponse,
-    dependencies=[Depends(verify_csrf)],
+    dependencies=[Depends(verify_csrf), Depends(rate_limit_draft)],
 )
 async def revise_draft(
     draft_id: UUID,
@@ -168,6 +170,12 @@ async def revise_draft(
     draft_repo: Annotated[DraftRepo, Depends(get_draft_repo)],
 ) -> DraftDetailResponse:
     """Revise a draft using Groq LLM with specific instructions or tone adjustments."""
+    settings = get_settings()
+    await check_rate_limit(
+        f"rl:draft:user:{current_user.id}",
+        limit=settings.RATE_LIMIT_DRAFT_PER_HOUR,
+        window_seconds=3600,
+    )
     ready_draft, new_version = await approval_service.revise_draft(
         draft_id=draft_id,
         user_id=current_user.id,
@@ -181,7 +189,7 @@ async def revise_draft(
 @router.post(
     "/{draft_id}/edit",
     response_model=DraftDetailResponse,
-    dependencies=[Depends(verify_csrf)],
+    dependencies=[Depends(verify_csrf), Depends(rate_limit_draft)],
 )
 async def edit_draft(
     draft_id: UUID,
@@ -191,6 +199,12 @@ async def edit_draft(
     draft_repo: Annotated[DraftRepo, Depends(get_draft_repo)],
 ) -> DraftDetailResponse:
     """Manually edit the draft body text."""
+    settings = get_settings()
+    await check_rate_limit(
+        f"rl:draft:user:{current_user.id}",
+        limit=settings.RATE_LIMIT_DRAFT_PER_HOUR,
+        window_seconds=3600,
+    )
     draft, new_version = await approval_service.edit_draft_manually(
         draft_id=draft_id,
         user_id=current_user.id,

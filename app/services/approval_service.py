@@ -22,6 +22,7 @@ from app.models.db import (
     EmailCreate,
     EmailRow,
 )
+from app.services.audit_service import record_audit_safe
 from app.services.auth_service import AuthService
 from app.services.gmail_client import GmailClient
 from app.services.groq_service import GroqService
@@ -362,6 +363,13 @@ class ApprovalService:
 
         # 1. Transition PENDING_APPROVAL -> APPROVED
         approved_draft = await self.transition(draft, DraftStatus.APPROVED)
+        await record_audit_safe(
+            client=self.draft_repo.client,
+            action="draft_approved",
+            entity="draft",
+            entity_id=str(draft.id),
+            user_id=user_id,
+        )
 
         # 2. Transition APPROVED -> SENDING
         sending_draft = await self.transition(approved_draft, DraftStatus.SENDING)
@@ -420,11 +428,20 @@ class ApprovalService:
             sent_msg_id = send_resp.get("id")
 
             # 5. Transition SENDING -> SENT
-            return await self.transition(
+            sent_draft = await self.transition(
                 sending_draft,
                 DraftStatus.SENT,
                 sent_gmail_msg_id=sent_msg_id,
             )
+            await record_audit_safe(
+                client=self.draft_repo.client,
+                action="draft_sent",
+                entity="draft",
+                entity_id=str(draft.id),
+                user_id=user_id,
+                meta={"gmail_msg_id": sent_msg_id},
+            )
+            return sent_draft
         except Exception as exc:
             logger.error("draft_send_execution_failed", draft_id=str(draft.id), error=str(exc))
             # Transition SENDING -> FAILED
@@ -441,7 +458,15 @@ class ApprovalService:
     async def reject_draft(self, draft_id: UUID | str, user_id: UUID | str) -> DraftRow:
         """Reject draft and transition PENDING_APPROVAL -> REJECTED."""
         draft = await self._get_user_draft(draft_id, user_id)
-        return await self.transition(draft, DraftStatus.REJECTED)
+        rejected = await self.transition(draft, DraftStatus.REJECTED)
+        await record_audit_safe(
+            client=self.draft_repo.client,
+            action="draft_rejected",
+            entity="draft",
+            entity_id=str(draft.id),
+            user_id=user_id,
+        )
+        return rejected
 
     # -------------------------------------------------------------------------
     # Revision Loop
@@ -544,6 +569,14 @@ class ApprovalService:
 
         # Transition REVISING -> PENDING_APPROVAL
         ready_draft = await self.transition(revising_draft, DraftStatus.PENDING_APPROVAL)
+        await record_audit_safe(
+            client=self.draft_repo.client,
+            action="draft_revised",
+            entity="draft",
+            entity_id=str(draft.id),
+            user_id=user_id,
+            meta={"version": new_version.version},
+        )
         return ready_draft, new_version
 
     async def edit_draft_manually(
@@ -560,6 +593,14 @@ class ApprovalService:
             user_instruction="Manual user edit",
             source="user_edit",
             model="human",
+        )
+        await record_audit_safe(
+            client=self.draft_repo.client,
+            action="draft_edited",
+            entity="draft",
+            entity_id=str(draft.id),
+            user_id=user_id,
+            meta={"version": new_version.version},
         )
         return draft, new_version
 

@@ -10,6 +10,7 @@ import structlog
 
 from app.core.config import Settings, get_settings
 from app.core.errors import ConflictError
+from app.core.rate_limit import check_daily_cap
 from app.db.repos.email_repo import EmailRepo
 from app.db.repos.user_repo import UserRepo
 from app.models.db import EmailCreate, UserRow
@@ -59,7 +60,13 @@ class SyncService:
             raise ConflictError("A sync operation is already in progress for this user.")
 
         try:
-            # 2. Get valid Gmail access token
+            # 2. Enforce per-user daily sync cap & get valid Gmail access token
+            await check_daily_cap(
+                "sync_calls",
+                user_id,
+                self.settings.SYNC_DAILY_CAP,
+                message="Daily Gmail sync limit reached. Please try again tomorrow.",
+            )
             token = await self.auth_service.get_valid_access_token(user_id)
             client = GmailClient(access_token=token)
 
@@ -93,11 +100,18 @@ class SyncService:
             else:
                 synced_count, newest_history_id = await self._initial_sync(user, client)
 
-            # 4. Save progress
-            await self.user_repo.update_sync_progress(
-                user_id=user_id,
-                last_history_id=newest_history_id,
-            )
+            # 4. Save progress (skip DB write when incremental history is unchanged)
+            if synced_count == 0 and last_history_id and newest_history_id == last_history_id:
+                logger.info(
+                    "sync_history_unchanged",
+                    user_id=str(user_id),
+                    history_id=last_history_id,
+                )
+            else:
+                await self.user_repo.update_sync_progress(
+                    user_id=user_id,
+                    last_history_id=newest_history_id,
+                )
 
             logger.info(
                 "sync_completed_successfully",
@@ -127,7 +141,9 @@ class SyncService:
         query = f"after:{cutoff_date} -label:DRAFT -label:SPAM -label:TRASH"
 
         logger.info("running_initial_sync", user_id=str(user.id), query=query)
-        msg_list_resp = await client.list_messages(query=query, max_results=100)
+        msg_list_resp = await client.list_messages(
+            query=query, max_results=self.settings.SYNC_MAX_RESULTS
+        )
         messages = msg_list_resp.get("messages", [])
 
         synced = 0
@@ -159,7 +175,9 @@ class SyncService:
         query = f"after:{today_str} -label:DRAFT -label:SPAM -label:TRASH"
 
         logger.info("running_today_only_sync", user_id=str(user.id), query=query)
-        msg_list_resp = await client.list_messages(query=query, max_results=100)
+        msg_list_resp = await client.list_messages(
+            query=query, max_results=self.settings.SYNC_MAX_RESULTS
+        )
         messages = msg_list_resp.get("messages", [])
 
         synced = 0
@@ -188,7 +206,9 @@ class SyncService:
             user_id=str(user.id),
             start_history_id=start_history_id,
         )
-        history_resp = await client.list_history(start_history_id=start_history_id, max_results=100)
+        history_resp = await client.list_history(
+            start_history_id=start_history_id, max_results=self.settings.SYNC_MAX_RESULTS
+        )
         histories = history_resp.get("history", [])
 
         synced = 0

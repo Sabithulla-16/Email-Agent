@@ -11,9 +11,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.core.errors import AppError
+from app.core.metrics import get_metrics_registry
 
 request_id_ctx: ContextVar[str] = ContextVar("request_id", default="")
 
@@ -37,8 +39,15 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
         try:
             response = await call_next(request)
             response.headers["X-Request-ID"] = req_id
-            duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
+            elapsed_s = time.perf_counter() - start_time
+            duration_ms = round(elapsed_s * 1000, 2)
             response.headers["X-Response-Time"] = f"{duration_ms}ms"
+            if get_settings().METRICS_ENABLED:
+                route_obj = request.scope.get("route")
+                route_template = getattr(route_obj, "path", "unmatched")
+                get_metrics_registry().record_http(
+                    request.method, str(route_template), response.status_code, elapsed_s
+                )
             return response
         finally:
             structlog.contextvars.unbind_contextvars("request_id")
@@ -59,11 +68,22 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Strict-Transport-Security"] = (
             "max-age=31536000; includeSubDomains; preload"
         )
+        content_type = response.headers.get("content-type", "")
+        if "text/html" in content_type and "Content-Security-Policy" not in response.headers:
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; "
+                "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+                "font-src 'self' https://fonts.gstatic.com; "
+                "img-src 'self' data:; "
+                "object-src 'none'; base-uri 'self'; frame-ancestors 'none';"
+            )
         return response
 
 
 def setup_middleware(app: FastAPI, settings: Settings) -> None:
     """Register all middlewares on the application."""
+    # GZip compression for low egress
+    app.add_middleware(GZipMiddleware, minimum_size=500)
     # CORS
     app.add_middleware(
         CORSMiddleware,
@@ -91,7 +111,10 @@ def register_exception_handlers(app: FastAPI) -> None:
         }
         if exc.details:
             content["details"] = exc.details
-        return JSONResponse(status_code=exc.status_code, content=content)
+        headers: dict[str, str] = {}
+        if "retry_after" in exc.details:
+            headers["Retry-After"] = str(exc.details["retry_after"])
+        return JSONResponse(status_code=exc.status_code, content=content, headers=headers)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error_handler(
@@ -112,7 +135,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
         req_id = get_current_request_id() or request.headers.get("X-Request-ID", "unknown")
         logger = structlog.get_logger("app.unhandled_exception")
-        logger.exception("unhandled_server_error", exc_info=exc, path=str(request.url))
+        logger.exception("unhandled_server_error", exc_info=exc, path=request.url.path)
         return JSONResponse(
             status_code=500,
             content={

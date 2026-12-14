@@ -13,7 +13,9 @@ from app.api.deps import (
     get_user_repo,
     verify_csrf,
 )
+from app.core.config import get_settings
 from app.core.errors import NotFoundError
+from app.core.rate_limit import check_rate_limit, rate_limit_sync
 from app.db.repos.email_repo import EmailRepo
 from app.db.repos.rule_repo import RuleRepo
 from app.db.repos.user_repo import UserRepo
@@ -37,12 +39,22 @@ def get_sync_service(
     return SyncService(user_repo=user_repo, email_repo=email_repo, auth_service=auth_service)
 
 
-@router.post("/sync", status_code=status.HTTP_200_OK, dependencies=[Depends(verify_csrf)])
+@router.post(
+    "/sync",
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(verify_csrf), Depends(rate_limit_sync)],
+)
 async def trigger_email_sync(
     current_user: Annotated[UserRow, Depends(get_current_user)],
     sync_service: Annotated[SyncService, Depends(get_sync_service)],
 ) -> dict[str, Any]:
     """Manually trigger email synchronization from Gmail for the current user."""
+    settings = get_settings()
+    await check_rate_limit(
+        f"rl:sync:user:{current_user.id}",
+        limit=settings.RATE_LIMIT_SYNC_PER_HOUR,
+        window_seconds=3600,
+    )
     result = await sync_service.sync_user_emails(current_user.id)
     return {
         "status": "completed",

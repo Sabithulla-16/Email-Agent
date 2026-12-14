@@ -1,0 +1,156 @@
+"""GDPR Account Export and Deletion API Endpoints."""
+
+from datetime import UTC, datetime
+from typing import Annotated, Any
+from uuid import UUID
+
+import httpx
+import structlog
+from fastapi import APIRouter, Depends, status
+
+from app.api.deps import (
+    get_auth_service,
+    get_current_user,
+    get_user_repo,
+    verify_csrf,
+)
+from app.db.client import get_supabase
+from app.db.repos.user_repo import UserRepo
+from app.models.db import UserRow
+from app.services.audit_service import record_audit_safe
+from app.services.auth_service import AuthService
+
+logger = structlog.get_logger("app.api.v1.account")
+router = APIRouter(prefix="/account", tags=["Account & Privacy"])
+
+GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke"
+
+
+async def delete_user_account_data(
+    user_id: UUID | str,
+    user_repo: UserRepo,
+    auth_service: AuthService,
+) -> dict[str, Any]:
+    """Revoke Google OAuth token and delete all user data across tables."""
+    uid = str(user_id)
+
+    # 1. Best-effort Google refresh token revocation
+    try:
+        oauth_row = await user_repo.get_oauth_token(uid)
+        if oauth_row and oauth_row.refresh_token_enc:
+            refresh_token = auth_service.vault.decrypt(
+                oauth_row.refresh_token_enc, oauth_row.key_version
+            )
+            async with httpx.AsyncClient(timeout=10.0) as http_client:
+                await http_client.post(GOOGLE_REVOKE_URL, params={"token": refresh_token})
+    except Exception as exc:
+        logger.warning("google_token_revoke_best_effort_failed", user_id=uid, error=str(exc))
+
+    # 2. Delete user-owned records across tables (order respects FK constraints)
+    client = user_repo.client
+    tables_by_user = [
+        "scheduled_emails",
+        "drafts",
+        "emails",
+        "rules",
+        "sessions",
+        "oauth_tokens",
+        "telegram_links",
+        "sync_state",
+    ]
+    for tbl in tables_by_user:
+        try:
+            await client.table(tbl).delete().eq("user_id", uid).execute()
+        except Exception as exc:
+            logger.warning("account_delete_table_error", table=tbl, user_id=uid, error=str(exc))
+
+    # Delete the user row itself
+    await client.table("users").delete().eq("id", uid).execute()
+
+    # 3. Record PII-free audit event
+    await record_audit_safe(
+        client=client,
+        action="account_deleted",
+        entity="account",
+        entity_id=uid,
+        user_id=None,
+        meta={"deleted_at": datetime.now(UTC).isoformat()},
+    )
+    return {"status": "deleted", "user_id": uid}
+
+
+@router.get("/export")
+async def export_account_data(
+    current_user: Annotated[UserRow, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """Export only the authenticated user's own data as JSON."""
+    uid = str(current_user.id)
+    client = get_supabase()
+
+    emails_res = (
+        await client.table("emails")
+        .select("id,gmail_msg_id,thread_id,sender,sender_email,subject,received_at,labels")
+        .eq("user_id", uid)
+        .order("received_at", desc=True)
+        .limit(500)
+        .execute()
+    )
+    drafts_res = (
+        await client.table("drafts")
+        .select("id,email_id,status,created_at,updated_at")
+        .eq("user_id", uid)
+        .order("created_at", desc=True)
+        .limit(500)
+        .execute()
+    )
+    rules_res = (
+        await client.table("rules")
+        .select("id,name,condition,action,is_active,created_at")
+        .eq("user_id", uid)
+        .execute()
+    )
+    tg_res = (
+        await client.table("telegram_links")
+        .select("telegram_chat_id,is_active,created_at")
+        .eq("user_id", uid)
+        .execute()
+    )
+
+    await record_audit_safe(
+        client=client,
+        action="data_exported",
+        entity="account",
+        entity_id=uid,
+        user_id=uid,
+        meta={"emails_count": len(emails_res.data or [])},
+    )
+
+    return {
+        "exported_at": datetime.now(UTC).isoformat(),
+        "user": {
+            "id": uid,
+            "email": current_user.email,
+            "name": current_user.name,
+            "timezone": current_user.timezone,
+            "digest_time": current_user.digest_time,
+            "created_at": current_user.created_at.isoformat() if current_user.created_at else None,
+        },
+        "emails": emails_res.data or [],
+        "drafts": drafts_res.data or [],
+        "rules": rules_res.data or [],
+        "telegram_links": tg_res.data or [],
+    }
+
+
+@router.delete("", status_code=status.HTTP_200_OK, dependencies=[Depends(verify_csrf)])
+async def delete_account(
+    current_user: Annotated[UserRow, Depends(get_current_user)],
+    user_repo: Annotated[UserRepo, Depends(get_user_repo)],
+    auth_service: Annotated[AuthService, Depends(get_auth_service)],
+) -> dict[str, Any]:
+    """Permanently delete the authenticated user's account and revoke Google OAuth."""
+    return await delete_user_account_data(
+        user_id=current_user.id,
+        user_repo=user_repo,
+        auth_service=auth_service,
+    )

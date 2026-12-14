@@ -12,7 +12,9 @@ from app.api.deps import (
     get_rule_repo,
     verify_csrf,
 )
+from app.core.config import get_settings
 from app.core.errors import ForbiddenError, NotFoundError
+from app.core.rate_limit import check_rate_limit, rate_limit_qa
 from app.db.repos.email_repo import EmailRepo
 from app.db.repos.rule_repo import RuleRepo
 from app.models.db import (
@@ -20,6 +22,7 @@ from app.models.db import (
     RuleRow,
     UserRow,
 )
+from app.services.audit_service import record_audit_safe
 from app.services.extra_extractors import ExtraExtractorsService
 from app.services.followup_service import FollowupService
 from app.services.inbox_qa import InboxQAService
@@ -68,7 +71,7 @@ async def create_rule(
 ) -> RuleRow:
     """Create a new automation rule with trust ladder level."""
     check_feature_flag(current_user, "rules_engine")
-    return await rule_repo.create_rule(
+    rule = await rule_repo.create_rule(
         RuleCreate(
             user_id=str(current_user.id),
             condition=payload.condition,
@@ -76,6 +79,15 @@ async def create_rule(
             trust_level=payload.trust_level,
         )
     )
+    await record_audit_safe(
+        client=rule_repo.client,
+        action="rule_created",
+        entity="rule",
+        entity_id=str(rule.id),
+        user_id=current_user.id,
+        meta={"trust_level": rule.trust_level},
+    )
+    return rule
 
 
 @router.delete(
@@ -97,7 +109,7 @@ async def delete_rule(
 # -----------------------------------------------------------------------------
 # Inbox Q&A Endpoint (Flag: inbox_qa)
 # -----------------------------------------------------------------------------
-@router.get("/qa")
+@router.get("/qa", dependencies=[Depends(rate_limit_qa)])
 async def inbox_qa(
     q: Annotated[str, Query(min_length=2, description="Natural language question")],
     current_user: Annotated[UserRow, Depends(get_current_user)],
@@ -105,6 +117,12 @@ async def inbox_qa(
 ) -> dict[str, Any]:
     """Answer questions over user emails with grounded citations."""
     check_feature_flag(current_user, "inbox_qa")
+    settings = get_settings()
+    await check_rate_limit(
+        f"rl:qa:user:{current_user.id}",
+        limit=settings.RATE_LIMIT_QA_PER_HOUR,
+        window_seconds=3600,
+    )
     service = InboxQAService(email_repo=email_repo)
     return await service.answer_question(user_id=current_user.id, query=q)
 

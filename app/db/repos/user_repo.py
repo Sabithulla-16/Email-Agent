@@ -109,7 +109,10 @@ class UserRepo(BaseRepo):
         async def _query() -> list[dict[str, Any]]:
             res = (
                 await self.client.table("users")
-                .select("*")
+                .select(
+                    "id,google_sub,email,name,locale,timezone,digest_time,"
+                    "next_digest_at,prefs,deleted_at,created_at,updated_at"
+                )
                 .is_("deleted_at", "null")
                 .limit(limit)
                 .execute()
@@ -134,7 +137,10 @@ class UserRepo(BaseRepo):
         async def _query() -> list[dict[str, Any]]:
             res = (
                 await self.client.table("oauth_tokens")
-                .select("*")
+                .select(
+                    "id,user_id,refresh_token_enc,key_version,scopes,"
+                    "status,last_refreshed_at,created_at,updated_at"
+                )
                 .eq("user_id", str(user_id))
                 .execute()
             )

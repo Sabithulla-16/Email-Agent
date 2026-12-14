@@ -110,3 +110,20 @@ uv run python scripts/cleanup_retention.py --days 30
 ### Issue 4: Groq LLM Rate Limits (TPM / RPM)
 - **Symptom:** Groq returns HTTP 429.
 - **Resolution:** `GroqService` executes bounded retries with exponential backoff and jitter. If retries exhaust, it gracefully degrades or defers draft generation to the next worker sync cycle.
+
+
+---
+
+## 5. Redis Memory & `noeviction` Behavior
+
+- Both `render.yaml` (`maxmemoryPolicy: noeviction`) and `docker-compose.yml` (`--maxmemory 256mb --maxmemory-policy noeviction`) use **`noeviction`**.
+- **Operational Impact:** If Redis reaches `maxmemory`, new writes (`SET`, `INCR`, `ENQUEUE`) **fail loudly** with an OOM error rather than silently evicting ARQ background jobs.
+- **Monitoring:** `/readyz` checks `INFO memory` and emits a `redis_memory_high_usage` warning at **>= 80%** utilization (`memory_warning: true`).
+- **Resolution:** Every dedupe, rate-limit, and token cache key has an explicit TTL. If memory exceeds 80%, inspect key counts (`redis-cli --bigkeys` or `INFO keyspace`) or upgrade the Redis plan.
+
+## 6. Pre-Migration Backup Checklist
+
+Before approving a production migration in `.github/workflows/migrate.yml`:
+1. Review the `dry-run` output (`supabase db push --dry-run`).
+2. **Take a backup first** (verify a Supabase Pro daily backup/PITR checkpoint, or run a manual `pg_dump` on Free tier).
+3. Approve the `production` environment deployment.

@@ -280,6 +280,13 @@ async def scheduler_cron_job(ctx: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:
         logger.error("worker_scheduled_emails_dispatch_failed", error=str(exc))
 
+    # Set scheduler heartbeat key with TTL for /readyz monitoring
+    if redis:
+        from contextlib import suppress
+
+        with suppress(Exception):
+            await redis.setex("scheduler:heartbeat", 600, now.isoformat())
+
     logger.info("scheduler_cron_run_finished", claimed_users=claimed_count)
     return {"claimed_users": claimed_count}
 
@@ -291,5 +298,8 @@ class WorkerSettings:
     functions = [run_user_sync_pipeline, run_user_digest, scheduler_cron_job]
     cron_jobs = [cron(scheduler_cron_job, minute=set(range(0, 60, 5)))]
     redis_settings = RedisSettings.from_dsn(get_settings().REDIS_URL)
+    max_tries = 3
+    retry_jobs = True
+    job_timeout = 180
     on_startup = startup
     on_shutdown = shutdown

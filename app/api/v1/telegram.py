@@ -1,7 +1,9 @@
 """Telegram webhook endpoint and account linking API routes."""
 
+import ipaddress
 from typing import Annotated, Any
 
+import structlog
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request, status
 from pydantic import BaseModel
 
@@ -14,15 +16,50 @@ from app.api.deps import (
     get_user_repo,
     verify_csrf,
 )
+from app.core.config import Settings, get_settings
+from app.core.errors import ForbiddenError
+from app.core.rate_limit import get_client_ip
 from app.db.repos.draft_repo import DraftRepo
 from app.db.repos.email_repo import EmailRepo
 from app.db.repos.telegram_repo import TelegramRepo
 from app.db.repos.user_repo import UserRepo
 from app.models.db import UserRow
 from app.services.approval_service import ApprovalService
+from app.services.audit_service import record_audit_safe
 from app.services.auth_service import AuthService
 from app.services.notification_service import NotificationService
 from app.services.telegram_service import TelegramService
+
+logger = structlog.get_logger("app.api.v1.telegram")
+TELEGRAM_CIDRS = (
+    ipaddress.ip_network("149.154.160.0/20"),
+    ipaddress.ip_network("91.108.4.0/22"),
+)
+
+
+def verify_telegram_ip(request: Request, settings: Settings) -> None:
+    """Optionally verify Telegram webhook source IP against official Telegram CIDRs."""
+    if not settings.TELEGRAM_IP_ALLOWLIST_ENABLED:
+        return
+    proxies = (
+        list(settings.TRUSTED_PROXY_IPS) if isinstance(settings.TRUSTED_PROXY_IPS, list) else []
+    )
+    client_ip = get_client_ip(request, proxies)
+    try:
+        addr = ipaddress.ip_address(client_ip)
+        allowed = any(addr in cidr for cidr in TELEGRAM_CIDRS)
+    except ValueError:
+        allowed = False
+
+    if not allowed:
+        logger.warning(
+            "telegram_webhook_ip_not_in_allowlist",
+            client_ip=client_ip,
+            log_only=settings.TELEGRAM_IP_ALLOWLIST_LOG_ONLY,
+        )
+        if not settings.TELEGRAM_IP_ALLOWLIST_LOG_ONLY:
+            raise ForbiddenError("Untrusted Telegram webhook source IP")
+
 
 router = APIRouter(prefix="/telegram", tags=["Telegram Bot & Notifications"])
 
@@ -108,6 +145,13 @@ async def unlink_telegram(
     link = await telegram_repo.get_link_by_user_id(current_user.id)
     if link:
         await telegram_repo.deactivate_chat(link.chat_id)
+        await record_audit_safe(
+            client=telegram_repo.client,
+            action="gmail_disconnected",
+            entity="telegram_link",
+            entity_id=str(link.chat_id),
+            user_id=current_user.id,
+        )
     return {"status": "unlinked"}
 
 
@@ -119,8 +163,10 @@ async def telegram_webhook(
     x_telegram_bot_api_secret_token: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
     """Public webhook receiver for Telegram Bot API updates."""
-    # Constant-time header verification
+    # Constant-time header verification (primary control)
     telegram_service.verify_webhook_secret(x_telegram_bot_api_secret_token)
+    # Optional IP allowlist check (secondary control)
+    verify_telegram_ip(request, get_settings())
 
     update_payload = await request.json()
     background_tasks.add_task(telegram_service.process_webhook_update, update_payload)

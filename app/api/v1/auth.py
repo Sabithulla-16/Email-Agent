@@ -12,6 +12,7 @@ from app.api.deps import get_auth_service, get_current_user, get_user_repo, veri
 from app.core.config import Settings, get_settings
 from app.core.errors import ValidationError
 from app.core.logging import get_logger
+from app.core.rate_limit import rate_limit_auth
 from app.db.client import get_supabase
 from app.db.repos.telegram_repo import TelegramRepo
 from app.db.repos.user_repo import UserRepo
@@ -25,8 +26,8 @@ logger = get_logger("app.api.v1.auth")
 router = APIRouter(tags=["Authentication & User"])
 
 
-@router.get("/auth/google")
-@router.get("/auth/google/start")
+@router.get("/auth/google", dependencies=[Depends(rate_limit_auth)])
+@router.get("/auth/google/start", dependencies=[Depends(rate_limit_auth)])
 async def google_auth_start(
     response: Response,
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
@@ -71,7 +72,7 @@ async def google_auth_start(
     }
 
 
-@router.get("/auth/google/callback")
+@router.get("/auth/google/callback", dependencies=[Depends(rate_limit_auth)])
 async def google_auth_callback(
     request: Request,
     response: Response,

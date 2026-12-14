@@ -12,6 +12,7 @@ from groq import AsyncGroq
 
 from app.core.config import Settings, get_settings
 from app.core.errors import ExternalServiceError
+from app.core.rate_limit import check_daily_cap
 from app.models.db import (
     ActionItem,
     EmailAnalysisCreate,
@@ -113,7 +114,13 @@ class GroqService:
             f"Output strictly valid JSON matching the schema."
         )
 
-        # 4. Call Groq with bounded concurrency and retry
+        # 4. Enforce per-user daily LLM call cap, then call Groq with bounded concurrency
+        await check_daily_cap(
+            "llm_calls",
+            email.user_id,
+            self.settings.LLM_DAILY_CALL_CAP,
+            message="Daily AI analysis limit reached. Please try again tomorrow.",
+        )
         async with self._semaphore:
             return await self._call_groq_with_retries(email, user_message, api_key=api_key)
 

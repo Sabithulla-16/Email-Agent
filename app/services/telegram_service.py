@@ -183,6 +183,38 @@ class TelegramService:
         if not token or not chat_id:
             return
 
+        if token.startswith("deleteaccount:"):
+            link = await self.telegram_repo.get_link_by_chat_id(chat_id)
+            if not link:
+                await self.telegram_client.send_message(
+                    chat_id=chat_id,
+                    text="✕ Your Telegram account is not linked.",
+                )
+                return
+            choice = token.split(":", 1)[1]
+            if choice == "confirm":
+                from app.api.v1.account import delete_user_account_data
+
+                await delete_user_account_data(
+                    user_id=link.user_id,
+                    user_repo=self.user_repo,
+                    auth_service=self.approval_service.auth_service,
+                )
+                await self.telegram_client.send_message(
+                    chat_id=chat_id,
+                    text=(
+                        "✓ <b>Account Deleted.</b>\n\n"
+                        "Your Google token has been revoked and all emails, drafts, rules, "
+                        "and account data have been permanently deleted."
+                    ),
+                )
+            else:
+                await self.telegram_client.send_message(
+                    chat_id=chat_id,
+                    text="Account deletion cancelled. Your data remains intact.",
+                )
+            return
+
         # Direct per-user action callbacks (unsub, nudge, cancel_sched, sched_preview, sched_edit)
         if (
             token.startswith("unsub:")
@@ -739,6 +771,7 @@ class TelegramService:
             "/help",
             "/reconnect",
             "/disconnect",
+            "/deleteaccount",
             "/settings",
             "/signature",
             "/voice",
@@ -847,6 +880,28 @@ class TelegramService:
             await self.telegram_client.send_message(
                 chat_id=chat_id,
                 text="✕ <b>Telegram disconnected.</b> Notifications have been stopped.",
+            )
+
+        elif cmd == "/deleteaccount":
+            await self.telegram_client.send_message(
+                chat_id=chat_id,
+                text=(
+                    "⚠ <b>Delete Account &amp; All Data?</b>\n\n"
+                    "This will permanently delete your synced emails, drafts, rules, "
+                    "sessions, and encrypted tokens, and revoke Google OAuth access.\n\n"
+                    "This action cannot be undone."
+                ),
+                reply_markup={
+                    "inline_keyboard": [
+                        [
+                            {
+                                "text": "Yes, Delete Everything",
+                                "callback_data": "deleteaccount:confirm",
+                            },
+                            {"text": "Cancel", "callback_data": "deleteaccount:cancel"},
+                        ]
+                    ]
+                },
             )
 
         elif cmd == "/reconnect":

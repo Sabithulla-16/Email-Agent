@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter
 
+from app.api.v1.account import router as account_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.cron import router as cron_router
 from app.api.v1.drafts import router as drafts_router
@@ -17,6 +18,7 @@ api_router.include_router(health_router)
 
 # Authentication & User Profile
 api_router.include_router(auth_router)
+api_router.include_router(account_router)
 
 # Emails & Sync
 api_router.include_router(emails_router)

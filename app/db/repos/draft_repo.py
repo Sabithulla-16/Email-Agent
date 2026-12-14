@@ -12,6 +12,11 @@ from app.models.db import (
     DraftVersionRow,
 )
 
+_DRAFT_COLS = (
+    "id,user_id,email_id,status,idempotency_key,sent_gmail_msg_id,"
+    "failure_reason,expires_at,created_at,updated_at"
+)
+
 
 class DraftRepo(BaseRepo):
     """Encapsulates draft generation, versioning, and state transitions with encrypted bodies."""
@@ -45,7 +50,12 @@ class DraftRepo(BaseRepo):
 
     async def get_by_id(self, draft_id: UUID | str) -> DraftRow | None:
         async def _query() -> list[dict[str, Any]]:
-            res = await self.client.table("drafts").select("*").eq("id", str(draft_id)).execute()
+            res = (
+                await self.client.table("drafts")
+                .select(_DRAFT_COLS)
+                .eq("id", str(draft_id))
+                .execute()
+            )
             return cast(list[dict[str, Any]], res.data)
 
         data = await self._execute_with_retry(_query)
@@ -57,7 +67,7 @@ class DraftRepo(BaseRepo):
         async def _query() -> list[dict[str, Any]]:
             res = (
                 await self.client.table("drafts")
-                .select("*")
+                .select(_DRAFT_COLS)
                 .eq("email_id", str(email_id))
                 .order("created_at", desc=True)
                 .limit(1)
@@ -78,7 +88,7 @@ class DraftRepo(BaseRepo):
         offset: int = 0,
     ) -> list[DraftRow]:
         async def _query() -> list[dict[str, Any]]:
-            builder = self.client.table("drafts").select("*").eq("user_id", str(user_id))
+            builder = self.client.table("drafts").select(_DRAFT_COLS).eq("user_id", str(user_id))
             if status:
                 builder = builder.eq("status", status)
             res = await (

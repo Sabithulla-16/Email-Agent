@@ -17,6 +17,7 @@ from app.db.repos.email_repo import EmailRepo
 from app.db.repos.telegram_repo import TelegramRepo
 from app.db.repos.user_repo import UserRepo
 from app.models.db import UserUpdate
+from app.queue.redis import get_redis
 from app.queue.worker import run_user_digest, run_user_sync_pipeline
 from app.services.approval_service import ApprovalService
 from app.services.auth_service import AuthService
@@ -170,6 +171,15 @@ async def run_direct_sync_cycle(target_user_id: str | None = None) -> dict[str, 
         await sched_svc.dispatch_due_scheduled_emails()
     except Exception as exc:
         logger.error("direct_scheduled_emails_dispatch_failed", error=str(exc))
+
+    # Record scheduler heartbeat in Redis with TTL for /readyz monitoring
+    try:
+        redis = get_redis()
+        if redis:
+            hb_ttl = max(600, settings.IN_PROCESS_SYNC_INTERVAL_SECONDS * 3)
+            await redis.setex("scheduler:heartbeat", hb_ttl, datetime.now(UTC).isoformat())
+    except Exception:
+        pass
 
     logger.info("direct_sync_cycle_completed", active_users=len(active_users))
     return {

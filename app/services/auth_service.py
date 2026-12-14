@@ -29,6 +29,7 @@ from app.models.db import (
     UserUpdate,
 )
 from app.queue.redis import get_redis
+from app.services.audit_service import record_audit_safe
 
 logger = structlog.get_logger("app.services.auth")
 
@@ -248,6 +249,15 @@ class AuthService:
         # 4. Create browser session
         raw_session_token, session = await self.create_session(
             user.id, user_agent=user_agent, ip=ip
+        )
+
+        await record_audit_safe(
+            client=self.user_repo.client,
+            action="gmail_connected",
+            entity="oauth_token",
+            entity_id=str(user.id),
+            user_id=user.id,
+            meta={"scopes_count": len(granted_scopes)},
         )
 
         return user, raw_session_token, session
