@@ -6,7 +6,7 @@ services:
     plan: starter
     branch: staging
     buildCommand: pip install uv && uv sync --frozen --no-dev
-    startCommand: uv run uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"
+    startCommand: uv run uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /healthz
     envVars:
       - key: PYTHON_VERSION
@@ -47,6 +47,8 @@ services:
       - key: TELEGRAM_BOT_USERNAME
         sync: false
       - key: SENTRY_DSN
+        sync: false
+      - key: TRUSTED_PROXY_IPS
         sync: false
 
   - type: worker

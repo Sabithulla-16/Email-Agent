@@ -9,7 +9,14 @@ from httpx import ASGITransport, AsyncClient
 import app.db.client as db_client_mod
 import app.queue.redis as redis_mod
 from app.core.config import Settings
+from app.core.rate_limit import reset_in_process_rate_limiter
 from app.main import create_app
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter() -> None:
+    """Ensure Tier-2 in-process rate limiter state never leaks across tests."""
+    reset_in_process_rate_limiter()
 
 
 @pytest.fixture

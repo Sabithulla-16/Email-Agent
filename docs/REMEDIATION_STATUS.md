@@ -5,12 +5,12 @@ Tracks every issue ID from `PRODUCTION_REMEDIATION_PLAN.md` across Phase 1, Phas
 | ID | Description | Status | Branch / Commit | Verification |
 |---|---|---|---|---|
 | HIGH-1 | Data export endpoint broken; returns ciphertext | done | `fix/wp1-data-export` | `tests/test_wp1_export.py` |
-| HIGH-2 | Proxy-header trust defeats rate limits and Telegram IP allowlist | pending | — | — |
-| B-Fix1 | Fail-closed rate limiting | pending | — | — |
-| B-Fix2 | Telegram webhook secret & allowed_updates | pending | — | — |
-| B-Fix3 | Permissions-Policy + HSTS behind proxy | pending | — | — |
-| LOW-9 | Rate-limit counters can become permanent | pending | — | — |
-| LOW-10 | Rate limits address-based only | pending | — | — |
+| HIGH-2 | Proxy-header trust defeats rate limits and Telegram IP allowlist | done | `fix/wp2-proxy-ratelimit-headers` | `tests/test_wp2_edge_hardening.py` |
+| B-Fix1 | Fail-closed rate limiting | done | `fix/wp2-proxy-ratelimit-headers` | `tests/test_wp2_edge_hardening.py` |
+| B-Fix2 | Telegram webhook secret & allowed_updates | done | `fix/wp2-proxy-ratelimit-headers` | `tests/test_wp2_edge_hardening.py` |
+| B-Fix3 | Permissions-Policy + HSTS behind proxy | done | `fix/wp2-proxy-ratelimit-headers` | `tests/test_wp2_edge_hardening.py` |
+| LOW-9 | Rate-limit counters can become permanent | done | `fix/wp2-proxy-ratelimit-headers` | `tests/test_wp2_edge_hardening.py` |
+| LOW-10 | Rate limits address-based only | done | `fix/wp2-proxy-ratelimit-headers` | `tests/test_wp2_edge_hardening.py` |
 | HIGH-3 | Duplicate schedulers, duplicate digests | pending | — | — |
 | MEDIUM-5 | Silent 50-user scheduler ceiling | pending | — | — |
 | HIGH-4 | Replies go to unvalidated Reply-To | pending | — | — |

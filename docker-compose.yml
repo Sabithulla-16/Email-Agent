@@ -25,7 +25,8 @@ services:
     env_file:
       - .env
     ports:
-      - "8000:8000"
+      # Bound to localhost only for local dev; no proxy-header trust applies here.
+      - "127.0.0.1:8000:8000"
     restart: unless-stopped
 
   worker:

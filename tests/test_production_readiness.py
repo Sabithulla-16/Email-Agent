@@ -51,7 +51,9 @@ async def test_security_headers_present(client: AsyncClient) -> None:
     assert res.headers.get("x-content-type-options") == "nosniff"
     assert res.headers.get("x-frame-options") == "DENY"
     assert res.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
-    assert "max-age=" in res.headers.get("strict-transport-security", "")
+    assert res.headers.get("permissions-policy") == "geolocation=(), microphone=(), camera=()"
+    # Plain HTTP in test/dev should not emit HSTS; HTTPS or production does.
+    assert "strict-transport-security" not in res.headers
     assert "default-src 'self'" in res.headers.get("content-security-policy", "")
 
 
@@ -262,8 +264,7 @@ async def test_audit_write_failure_does_not_block() -> None:
 async def test_rate_limit_and_llm_daily_cap() -> None:
     """Verify Redis rate limit returns 429 and daily cap enforces limit."""
     fake_redis = MagicMock()
-    fake_redis.incr = AsyncMock(side_effect=[1, 2, 3])
-    fake_redis.expire = AsyncMock()
+    fake_redis.eval = AsyncMock(side_effect=[1, 2, 3])
     fake_redis.ttl = AsyncMock(return_value=42)
 
     with patch("app.core.rate_limit.get_redis", return_value=fake_redis):
@@ -275,8 +276,7 @@ async def test_rate_limit_and_llm_daily_cap() -> None:
         assert exc_info.value.details["retry_after"] == 42
 
     fake_redis_cap = MagicMock()
-    fake_redis_cap.incr = AsyncMock(return_value=151)
-    fake_redis_cap.expire = AsyncMock()
+    fake_redis_cap.eval = AsyncMock(return_value=151)
     with patch("app.core.rate_limit.get_redis", return_value=fake_redis_cap):
         with pytest.raises(RateLimitExceededError) as cap_exc:
             await check_daily_cap("llm_calls", uuid4(), daily_limit=150)

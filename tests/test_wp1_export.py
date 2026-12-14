@@ -177,8 +177,7 @@ async def test_export_rate_limited_to_one_per_hour() -> None:
     )
     fake_client = SchemaCheckedClient()
     fake_redis = AsyncMock()
-    fake_redis.incr = AsyncMock(side_effect=[1, 2])
-    fake_redis.expire = AsyncMock(return_value=True)
+    fake_redis.eval = AsyncMock(side_effect=[1, 2])
     fake_redis.ttl = AsyncMock(return_value=3599)
 
     app = create_app()

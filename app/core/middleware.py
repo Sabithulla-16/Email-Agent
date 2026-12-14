@@ -1,5 +1,6 @@
 """Core FastAPI middlewares: Request ID, Security Headers, and Exception Formatting."""
 
+import ipaddress
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -54,6 +55,29 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
             request_id_ctx.reset(token)
 
 
+def _is_https_request(request: Request, settings: Settings) -> bool:
+    """Determine whether the request arrived over HTTPS (directly or via trusted proxy)."""
+    if settings.ENVIRONMENT == "production":
+        return True
+    if request.url.scheme == "https":
+        return True
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    if proto != "https":
+        return False
+    peer_ip = request.client.host if request.client else ""
+    try:
+        peer_addr = ipaddress.ip_address(peer_ip)
+    except ValueError:
+        return False
+    for raw_cidr in settings.TRUSTED_PROXY_IPS:
+        try:
+            if peer_addr in ipaddress.ip_network(raw_cidr.strip(), strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """Enforces standard HTTP security response headers."""
 
@@ -61,21 +85,27 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         self, request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         response = await call_next(request)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["X-XSS-Protection"] = "1; mode=block"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-        response.headers["Strict-Transport-Security"] = (
-            "max-age=31536000; includeSubDomains; preload"
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("X-XSS-Protection", "1; mode=block")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault(
+            "Permissions-Policy", "geolocation=(), microphone=(), camera=()"
         )
+        if _is_https_request(request, get_settings()):
+            response.headers.setdefault(
+                "Strict-Transport-Security",
+                "max-age=31536000; includeSubDomains; preload",
+            )
         content_type = response.headers.get("content-type", "")
-        if "text/html" in content_type and "Content-Security-Policy" not in response.headers:
-            response.headers["Content-Security-Policy"] = (
+        if "text/html" in content_type:
+            response.headers.setdefault(
+                "Content-Security-Policy",
                 "default-src 'self'; "
                 "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
                 "font-src 'self' https://fonts.gstatic.com; "
                 "img-src 'self' data:; "
-                "object-src 'none'; base-uri 'self'; frame-ancestors 'none';"
+                "object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
             )
         return response
 

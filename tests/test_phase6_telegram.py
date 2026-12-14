@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from app.core.errors import ForbiddenError
 from app.main import app
 from app.models.db import (
     CallbackTokenRow,
@@ -242,9 +241,13 @@ async def test_create_link_deep_link(telegram_service):
 
 
 def test_verify_webhook_secret_header(telegram_service):
-    # Invalid secret raises ForbiddenError
-    with pytest.raises(ForbiddenError):
+    from app.core.errors import UnauthorizedError
+
+    # Invalid or missing secret raises UnauthorizedError (401)
+    with pytest.raises(UnauthorizedError):
         telegram_service.verify_webhook_secret("wrong_secret")
+    with pytest.raises(UnauthorizedError):
+        telegram_service.verify_webhook_secret(None)
 
     # Correct secret does not raise
     expected = telegram_service.settings.TELEGRAM_WEBHOOK_SECRET.get_secret_value()

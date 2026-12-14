@@ -14,7 +14,7 @@ from uuid import UUID
 import structlog
 
 from app.core.config import Settings, get_settings
-from app.core.errors import ForbiddenError
+from app.core.errors import UnauthorizedError
 from app.db.repos.draft_repo import DraftRepo
 from app.db.repos.email_repo import EmailRepo
 from app.db.repos.telegram_repo import TelegramRepo
@@ -134,7 +134,7 @@ class TelegramService:
         """Constant-time verification of Telegram webhook secret token."""
         expected = self.settings.TELEGRAM_WEBHOOK_SECRET.get_secret_value()
         if not header_token or not hmac.compare_digest(header_token, expected):
-            raise ForbiddenError("Invalid Telegram webhook secret header")
+            raise UnauthorizedError("Invalid Telegram webhook secret header")
 
     # -------------------------------------------------------------------------
     # Webhook Dispatcher & Deduplication
