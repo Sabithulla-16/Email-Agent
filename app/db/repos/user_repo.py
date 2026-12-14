@@ -175,7 +175,7 @@ class UserRepo(BaseRepo):
             res = (
                 await self.client.table("oauth_tokens")
                 .select(
-                    "id,user_id,refresh_token_enc,key_version,scopes,"
+                    "user_id,refresh_token_enc,key_version,scopes,"
                     "status,last_refreshed_at,created_at,updated_at"
                 )
                 .eq("user_id", str(user_id))

@@ -197,3 +197,41 @@ def test_narrow_gmail_scopes_and_docs_consistency() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "23 tables enforce RLS" in readme
     assert "CRON_SECRET" in readme
+
+
+def test_all_literal_select_columns_in_app_match_migrations() -> None:
+    """Every literal .select('col1,col2,...') in app/ must match migration schema."""
+    import ast
+
+    from tests.schema_validator import load_migration_schema
+
+    schema = load_migration_schema()
+    for py_file in (ROOT / "app").rglob("*.py"):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "select"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                cur = node.func.value
+                tbl = None
+                while isinstance(cur, ast.Call) and isinstance(cur.func, ast.Attribute):
+                    if (
+                        cur.func.attr == "table"
+                        and cur.args
+                        and isinstance(cur.args[0], ast.Constant)
+                    ):
+                        tbl = str(cur.args[0].value).lower()
+                        break
+                    cur = cur.func.value
+                if tbl and tbl in schema:
+                    cols = [c.strip().lower() for c in node.args[0].value.split(",") if c.strip()]
+                    for col in cols:
+                        assert col in schema[tbl], (
+                            f"Unknown column '{col}' on table '{tbl}' in "
+                            f"{py_file.relative_to(ROOT)}:{node.lineno}"
+                        )
