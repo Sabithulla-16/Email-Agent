@@ -27,7 +27,7 @@ This document describes only the data processing, retention, and privacy control
 
 ## 3. Data Subject Rights (Implemented)
 
-- **Right of Access / Portability:** `GET /api/v1/account/export` returns a JSON export of the authenticated caller's own profile, emails, drafts, rules, and Telegram links, and logs a `data_exported` audit event.
+- **Right of Access / Portability:** `GET /api/v1/account/export` returns a decrypted JSON export of the authenticated caller's own profile, emails (up to 500 most recent, capped at 5 MiB), drafts, rules, and Telegram links—excluding OAuth tokens, session hashes, callback tokens, and BYOK API keys—rate-limited to 1 request per hour per user, and logs a PII-free `data_exported` audit event.
 - **Right to Erasure:** `DELETE /api/v1/account` (CSRF-protected) and Telegram `/deleteaccount` (with confirmation) revoke the Google OAuth refresh token, delete all user-owned rows, and write a PII-free `account_deleted` audit row.
 
 ## 4. Data Processing Addendum (DPA) & DPIA Summary

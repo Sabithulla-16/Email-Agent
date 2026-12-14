@@ -1,0 +1,34 @@
+# Production Remediation Status
+
+Tracks every issue ID from `PRODUCTION_REMEDIATION_PLAN.md` across Phase 1, Phase 2, Phase 3, and Section 5 carry-over items.
+
+| ID | Description | Status | Branch / Commit | Verification |
+|---|---|---|---|---|
+| HIGH-1 | Data export endpoint broken; returns ciphertext | done | `fix/wp1-data-export` | `tests/test_wp1_export.py` |
+| HIGH-2 | Proxy-header trust defeats rate limits and Telegram IP allowlist | pending | — | — |
+| B-Fix1 | Fail-closed rate limiting | pending | — | — |
+| B-Fix2 | Telegram webhook secret & allowed_updates | pending | — | — |
+| B-Fix3 | Permissions-Policy + HSTS behind proxy | pending | — | — |
+| LOW-9 | Rate-limit counters can become permanent | pending | — | — |
+| LOW-10 | Rate limits address-based only | pending | — | — |
+| HIGH-3 | Duplicate schedulers, duplicate digests | pending | — | — |
+| MEDIUM-5 | Silent 50-user scheduler ceiling | pending | — | — |
+| HIGH-4 | Replies go to unvalidated Reply-To | pending | — | — |
+| MEDIUM-8 | Telegram auth by chat ID only; no chat-type check | pending | — | — |
+| MEDIUM-2 | Retention never runs automatically | pending | — | — |
+| MEDIUM-3 | Retention writes plaintext into encrypted column | pending | — | — |
+| MEDIUM-1 | Cron secret falls back to app secret | pending | — | — |
+| LOW-1 | Blueprints omit required env vars | pending | — | — |
+| B-Fix7 | Hardened startup validation | pending | — | — |
+| B-Fix6 | Redis health alerting | pending | — | — |
+| B-Fix5 | Dependency audit in CI | pending | — | — |
+| B-Fix8 | Deterministic installs / lockfile check | pending | — | — |
+| LOW-18 | Dependabot PRs | pending | — | — |
+| B-Fix4 | SSRF audit of all outbound fetches | pending | — | — |
+| MEDIUM-4 | Initial sync never paginates (50-email cap) | pending | — | — |
+| MEDIUM-6 | "Never auto-sends" claim is false | pending | — | — |
+| MEDIUM-7 | RLS bypassed by service key; isolation is convention only | pending | — | — |
+| LOW-12 | Blind indexes break on key rotation | pending | — | — |
+| LOW-13 | Decryption fails open on malformed input | pending | — | — |
+| LOW-2..8 | Documentation drift | pending | — | — |
+| LOW-11,14..17 | Misc hardening & cleanup | pending | — | — |

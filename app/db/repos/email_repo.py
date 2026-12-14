@@ -52,6 +52,10 @@ class EmailRepo(BaseRepo):
                 decrypted[field] = self.vault.decrypt_field(decrypted[field])
         return decrypted
 
+    def decrypt_email_dict(self, row: dict[str, Any]) -> dict[str, Any]:
+        """Decrypt encrypted email fields on a raw database row dictionary."""
+        return self._decrypt_email_row(row)
+
     def _encrypt_analysis_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         encrypted = dict(payload)
         if "summary" in encrypted and isinstance(encrypted["summary"], str):

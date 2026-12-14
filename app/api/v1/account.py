@@ -1,7 +1,8 @@
 """GDPR Account Export and Deletion API Endpoints."""
 
+import json
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 from uuid import UUID
 
 import httpx
@@ -14,7 +15,9 @@ from app.api.deps import (
     get_user_repo,
     verify_csrf,
 )
+from app.core.rate_limit import rate_limit_export
 from app.db.client import get_supabase
+from app.db.repos.email_repo import EmailRepo
 from app.db.repos.user_repo import UserRepo
 from app.models.db import UserRow
 from app.services.audit_service import record_audit_safe
@@ -24,6 +27,7 @@ logger = structlog.get_logger("app.api.v1.account")
 router = APIRouter(prefix="/account", tags=["Account & Privacy"])
 
 GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke"
+MAX_EXPORT_BYTES = 5 * 1024 * 1024  # 5 MiB egress cap per export response
 
 
 async def delete_user_account_data(
@@ -85,7 +89,9 @@ async def export_account_data(
 ) -> dict[str, Any]:
     """Export only the authenticated user's own data as JSON."""
     uid = str(current_user.id)
+    await rate_limit_export(uid)
     client = get_supabase()
+    email_repo = EmailRepo(client)
 
     emails_res = (
         await client.table("emails")
@@ -95,6 +101,9 @@ async def export_account_data(
         .limit(500)
         .execute()
     )
+    raw_emails = cast(list[dict[str, Any]], emails_res.data or [])
+    decrypted_emails = [email_repo.decrypt_email_dict(row) for row in raw_emails]
+
     drafts_res = (
         await client.table("drafts")
         .select("id,email_id,status,created_at,updated_at")
@@ -105,28 +114,20 @@ async def export_account_data(
     )
     rules_res = (
         await client.table("rules")
-        .select("id,name,condition,action,is_active,created_at")
+        .select("id,condition,action,trust_level,enabled,created_at")
         .eq("user_id", uid)
         .execute()
     )
     tg_res = (
         await client.table("telegram_links")
-        .select("telegram_chat_id,is_active,created_at")
+        .select("chat_id,is_active,linked_at")
         .eq("user_id", uid)
         .execute()
     )
 
-    await record_audit_safe(
-        client=client,
-        action="data_exported",
-        entity="account",
-        entity_id=uid,
-        user_id=uid,
-        meta={"emails_count": len(emails_res.data or [])},
-    )
-
-    return {
+    payload: dict[str, Any] = {
         "exported_at": datetime.now(UTC).isoformat(),
+        "truncated": False,
         "user": {
             "id": uid,
             "email": current_user.email,
@@ -135,11 +136,29 @@ async def export_account_data(
             "digest_time": current_user.digest_time,
             "created_at": current_user.created_at.isoformat() if current_user.created_at else None,
         },
-        "emails": emails_res.data or [],
+        "emails": decrypted_emails,
         "drafts": drafts_res.data or [],
         "rules": rules_res.data or [],
         "telegram_links": tg_res.data or [],
     }
+
+    while (
+        len(json.dumps(payload, default=str).encode("utf-8")) > MAX_EXPORT_BYTES
+        and payload["emails"]
+    ):
+        payload["emails"].pop()
+        payload["truncated"] = True
+
+    await record_audit_safe(
+        client=client,
+        action="data_exported",
+        entity="account",
+        entity_id=uid,
+        user_id=uid,
+        meta={"emails_count": len(payload["emails"]), "truncated": payload["truncated"]},
+    )
+
+    return payload
 
 
 @router.delete("", status_code=status.HTTP_200_OK, dependencies=[Depends(verify_csrf)])

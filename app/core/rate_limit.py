@@ -165,3 +165,12 @@ async def rate_limit_draft(
         limit=settings.RATE_LIMIT_DRAFT_PER_HOUR,
         window_seconds=3600,
     )
+
+
+async def rate_limit_export(user_id: UUID | str) -> None:
+    """Per-user rate limit on account data export (1 per hour)."""
+    await check_rate_limit(
+        f"rl:export:user:{user_id}",
+        limit=1,
+        window_seconds=3600,
+    )
