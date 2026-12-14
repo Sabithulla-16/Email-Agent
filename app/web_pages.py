@@ -8,6 +8,11 @@ FAVICON_HEAD = (
     '  <link rel="apple-touch-icon" href="/app-icon.png">'
 )
 
+_GOOGLE_VERIFICATION_META = (
+    '  <meta name="google-site-verification"\n'
+    '        content="fJD5SR9Uqi06nbqYA0JeS8GFDmJ1eTa-iMxkAt7tFRc">'
+)
+
 _FONT_LINK = (
     '  <link rel="preconnect" href="https://fonts.googleapis.com">\n'
     '  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>\n'
@@ -586,6 +591,7 @@ def render_home_page(bot_username: str, support_email: str = "voxoraservice@gmai
   <title>Email Agent — AI Gmail Assistant on Telegram</title>
   <meta name="description"
         content="Triage Gmail, get AI summaries, and approve reply drafts inside Telegram.">
+__VERIFICATION__
 __FONTS__
 __FAVICON__
   <style>
@@ -752,7 +758,8 @@ __FOOTER__
 </html>"""
 
     return (
-        template.replace("__FONTS__", _FONT_LINK)
+        template.replace("__VERIFICATION__", _GOOGLE_VERIFICATION_META)
+        .replace("__FONTS__", _FONT_LINK)
         .replace("__FAVICON__", FAVICON_HEAD)
         .replace("__CSS__", _BASE_CSS + _HOME_EXTRA_CSS)
         .replace("__HEADER__", _nav_header(tg_url))
@@ -865,7 +872,8 @@ __FOOTER__
 </html>"""
 
     return (
-        template.replace("__FONTS__", _FONT_LINK)
+        template.replace("__VERIFICATION__", _GOOGLE_VERIFICATION_META)
+        .replace("__FONTS__", _FONT_LINK)
         .replace("__FAVICON__", FAVICON_HEAD)
         .replace("__CSS__", _BASE_CSS + _DOC_EXTRA_CSS)
         .replace("__HEADER__", _nav_header(tg_url))
@@ -951,7 +959,8 @@ __FOOTER__
 </html>"""
 
     return (
-        template.replace("__FONTS__", _FONT_LINK)
+        template.replace("__VERIFICATION__", _GOOGLE_VERIFICATION_META)
+        .replace("__FONTS__", _FONT_LINK)
         .replace("__FAVICON__", FAVICON_HEAD)
         .replace("__CSS__", _BASE_CSS + _DOC_EXTRA_CSS)
         .replace("__HEADER__", _nav_header(tg_url))

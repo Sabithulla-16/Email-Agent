@@ -12,6 +12,7 @@ async def test_public_web_pages(client: AsyncClient) -> None:
     assert "text/html" in home.headers["content-type"]
     assert "https://t.me/" in home.text
     assert "/favicon.svg" in home.text
+    assert "fJD5SR9Uqi06nbqYA0JeS8GFDmJ1eTa-iMxkAt7tFRc" in home.text
 
     privacy = await client.get("/privacy")
     assert privacy.status_code == 200
