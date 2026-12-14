@@ -6,7 +6,7 @@
 [![Groq Cloud](https://img.shields.io/badge/Groq-gpt--oss--120b%20%7C%20qwen3.8--27b-F55036.svg)](https://groq.com/)
 [![Supabase](https://img.shields.io/badge/Supabase-Postgres%20%2B%20RLS-3ECF8E.svg?logo=supabase&logoColor=white)](https://supabase.com/)
 [![Telegram Bot](https://img.shields.io/badge/Telegram-Webhook%20Bot-26A5E4.svg?logo=telegram&logoColor=white)](https://core.telegram.org/bots/api)
-[![Tests](https://img.shields.io/badge/Tests-79%20Passed-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-190%2B%20Passed-brightgreen.svg)]()
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 
 An intelligent, autonomous, production-grade email assistant. It continuously syncs Gmail inboxes, generates executive daily digests, analyzes message intent using high-throughput Groq LLMs, drafts contextual replies in your personal voice, and delivers an interactive experience via Telegram and a modern REST API.
@@ -95,7 +95,7 @@ An intelligent, autonomous, production-grade email assistant. It continuously sy
 
 4. **Natural Language Q&A (`/ask`):**
    - Grounded strictly in the continuously updated digested email catalog.
-   - Semantic reasoning without brittle stopword filters or keyword substring tricks.
+   - Queries the 50 most recent synced emails (bulk-fetching cached summaries); citations are validated against those emails after generation (note: the answer body itself is not independently verified). Archive search (`/find` / `/search`) is a keyword scan over the 100 most recent emails.
    - Zero hallucinations: explicitly reports when no emails match your topic, omitting phantom citations.
 
 5. **Extensible Productivity Engines:**
@@ -113,7 +113,7 @@ The application leverages Groq's high-speed inference engine with a resilient au
 | Capability | Primary Model | Fallback Models |
 | :--- | :--- | :--- |
 | **Email Analysis & Classification** | `openai/gpt-oss-120b` | `qwen/qwen3.8-27b` $\to$ `openai/gpt-oss-20b` |
-| **Contextual Reply Drafting** | `openai/gpt-oss-20b` | `openai/gpt-oss-120b` $\to$ `qwen/qwen3.8-27b` |
+| **Contextual Reply Drafting** | `openai/gpt-oss-20b` | `qwen/qwen3.8-27b` |
 | **Grounded Inbox Q&A** | `openai/gpt-oss-120b` | `qwen/qwen3.8-27b` $\to$ `openai/gpt-oss-20b` |
 | **Daily Digest Summaries** | `openai/gpt-oss-120b` | `qwen/qwen3.8-27b` $\to$ `openai/gpt-oss-20b` |
 | **Voice Note Transcription** | `whisper-large-v3-turbo` | — |
@@ -170,7 +170,7 @@ Bot:  👋 Welcome back, Valtry!
    - Before syncing, the system acquires an atomic per-user lock in Postgres (`acquire_sync_lock`), preventing race conditions.
 
 3. **Row-Level Security (RLS) on Supabase:**
-   - All 22 tables enforce RLS.
+   - All 23 tables enforce RLS.
    - Implemented using optimized `(SELECT auth.uid())` subqueries to avoid per-row function evaluation overhead.
    - Standard user and anonymous roles have zero unauthorized read/write access.
 
@@ -249,7 +249,7 @@ If deploying on Render's free tier without a paid background worker:
 | :--- | :--- | :--- | :--- |
 | `GET` | `/healthz` | Liveness health check | No |
 | `GET` | `/readyz` | Readiness probe (verifies Supabase & Redis connectivity) | No |
-| `POST`| `/api/v1/cron/trigger` | Webhook endpoint for external cron schedulers | No |
+| `POST`| `/api/v1/cron/trigger` | Webhook endpoint for external cron schedulers | Yes (`CRON_SECRET`) |
 | `GET` | `/api/v1/auth/google/start`| Initiates Google OAuth 2.0 PKCE flow | No |
 | `GET` | `/api/v1/auth/google/callback`| Handles Google OAuth callback and session creation | No |
 | `GET` | `/api/v1/auth/me` | Fetches authenticated user profile | Yes |
@@ -277,7 +277,7 @@ If deploying on Render's free tier without a paid background worker:
 The codebase maintains a 100% test pass rate across unit, integration, and security test suites:
 
 ```bash
-# Run all 79 test cases
+# Run the full test suite (190+ tests)
 uv run pytest
 
 # Check code formatting & linting with Ruff

@@ -56,7 +56,7 @@ class GroqService:
         self.settings = settings or get_settings()
         self.client = AsyncGroq(
             api_key=self.settings.GROQ_API_KEY.get_secret_value(),
-            max_retries=0,
+            max_retries=self.settings.GROQ_MAX_RETRIES,
         )
         self._semaphore = asyncio.Semaphore(concurrency_limit)
         self._system_prompt = self._load_system_prompt()
@@ -65,7 +65,10 @@ class GroqService:
     def get_client(self, api_key: str | None = None) -> AsyncGroq:
         """Return an AsyncGroq client using the provided user key or the system default."""
         if api_key and api_key.strip():
-            return AsyncGroq(api_key=api_key.strip(), max_retries=0)
+            return AsyncGroq(
+                api_key=api_key.strip(),
+                max_retries=self.settings.GROQ_MAX_RETRIES,
+            )
         return self.client
 
     def _load_system_prompt(self) -> str:

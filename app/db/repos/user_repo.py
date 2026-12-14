@@ -49,7 +49,15 @@ class UserRepo(BaseRepo):
 
     async def get_by_id(self, user_id: UUID | str) -> UserRow | None:
         async def _query() -> list[dict[str, Any]]:
-            res = await self.client.table("users").select("*").eq("id", str(user_id)).execute()
+            res = (
+                await self.client.table("users")
+                .select(
+                    "id,google_sub,email,name,locale,timezone,digest_time,"
+                    "next_digest_at,prefs,deleted_at,created_at,updated_at"
+                )
+                .eq("id", str(user_id))
+                .execute()
+            )
             return cast(list[dict[str, Any]], res.data)
 
         data = await self._execute_with_retry(_query)
@@ -60,7 +68,13 @@ class UserRepo(BaseRepo):
     async def get_by_google_sub(self, google_sub: str) -> UserRow | None:
         async def _query() -> list[dict[str, Any]]:
             res = (
-                await self.client.table("users").select("*").eq("google_sub", google_sub).execute()
+                await self.client.table("users")
+                .select(
+                    "id,google_sub,email,name,locale,timezone,digest_time,"
+                    "next_digest_at,prefs,deleted_at,created_at,updated_at"
+                )
+                .eq("google_sub", google_sub)
+                .execute()
             )
             return cast(list[dict[str, Any]], res.data)
 
@@ -218,7 +232,7 @@ class UserRepo(BaseRepo):
         async def _query() -> list[dict[str, Any]]:
             res = await (
                 self.client.table("sessions")
-                .select("*")
+                .select("id,user_id,token_hash,expires_at,user_agent,ip,revoked_at,created_at")
                 .eq("token_hash", token_hash)
                 .is_("revoked_at", "null")
                 .gt("expires_at", now_iso)
@@ -254,7 +268,9 @@ class UserRepo(BaseRepo):
         async def _query() -> list[dict[str, Any]]:
             res = (
                 await self.client.table("sync_state")
-                .select("*")
+                .select(
+                    "user_id,last_history_id,last_run_at,last_error,lock_until,created_at,updated_at"
+                )
                 .eq("user_id", str(user_id))
                 .execute()
             )
@@ -312,7 +328,10 @@ class UserRepo(BaseRepo):
         async def _query() -> list[dict[str, Any]]:
             res = (
                 await self.client.table("notification_prefs")
-                .select("*")
+                .select(
+                    "user_id,channel,quiet_start,quiet_end,minimal_mode,"
+                    "snoozed_until,digest_enabled,created_at,updated_at"
+                )
                 .eq("user_id", str(user_id))
                 .execute()
             )

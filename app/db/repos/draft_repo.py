@@ -186,7 +186,7 @@ class DraftRepo(BaseRepo):
         async def _query() -> list[dict[str, Any]]:
             res = await (
                 self.client.table("draft_versions")
-                .select("*")
+                .select("id,draft_id,version,body,user_instruction,source,model,created_at")
                 .eq("draft_id", str(draft_id))
                 .order("version", desc=False)
                 .execute()

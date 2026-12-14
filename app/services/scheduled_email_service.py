@@ -114,6 +114,12 @@ def parse_schedule_time(
     return candidate_local.astimezone(UTC)
 
 
+_SCHEDULED_EMAIL_COLS = (
+    "id,user_id,recipient_enc,subject_enc,body_enc,scheduled_at,"
+    "status,sent_gmail_msg_id,failure_reason,created_at,updated_at"
+)
+
+
 class ScheduledEmailService:
     """Creates, lists, cancels, and auto-dispatches encrypted scheduled emails."""
 
@@ -240,7 +246,7 @@ class ScheduledEmailService:
         """Fetch a single pending scheduled email owned by user_id."""
         res = await (
             self.client.table("scheduled_emails")
-            .select("*")
+            .select(_SCHEDULED_EMAIL_COLS)
             .eq("id", str(scheduled_id))
             .eq("user_id", str(user_id))
             .execute()
@@ -320,7 +326,7 @@ class ScheduledEmailService:
         """List pending scheduled emails for a single user."""
         res = await (
             self.client.table("scheduled_emails")
-            .select("*")
+            .select(_SCHEDULED_EMAIL_COLS)
             .eq("user_id", str(user_id))
             .eq("status", "pending")
             .order("scheduled_at", desc=False)
@@ -346,7 +352,7 @@ class ScheduledEmailService:
         now_iso = datetime.now(UTC).isoformat()
         res = await (
             self.client.table("scheduled_emails")
-            .select("*")
+            .select(_SCHEDULED_EMAIL_COLS)
             .eq("status", "pending")
             .lte("scheduled_at", now_iso)
             .order("scheduled_at", desc=False)
@@ -364,6 +370,7 @@ class ScheduledEmailService:
 
         sent_count = 0
         failed_count = 0
+        gmail_clients: dict[str, GmailClient] = {}
 
         for raw_row in due_rows:
             row = self._decrypt_row(dict(cast(dict[str, Any], raw_row)))
@@ -385,8 +392,11 @@ class ScheduledEmailService:
                 user = await user_repo.get_by_id(user_id)
                 if not user:
                     raise RuntimeError("User not found")
-                token = await auth_svc.get_valid_access_token(user_id)
-                gmail = GmailClient(access_token=token)
+                gmail = gmail_clients.get(user_id)
+                if gmail is None:
+                    token = await auth_svc.get_valid_access_token(user_id)
+                    gmail = GmailClient(access_token=token)
+                    gmail_clients[user_id] = gmail
                 raw_b64 = build_mime_reply(
                     from_addr=user.email,
                     to_addr=row["recipient"],

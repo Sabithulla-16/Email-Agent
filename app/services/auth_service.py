@@ -40,7 +40,6 @@ INITIAL_SCOPES = [
     "openid",
     "https://www.googleapis.com/auth/userinfo.email",
     "https://www.googleapis.com/auth/userinfo.profile",
-    "https://www.googleapis.com/auth/gmail.readonly",
     "https://www.googleapis.com/auth/gmail.modify",
     "https://www.googleapis.com/auth/gmail.send",
 ]
@@ -210,7 +209,7 @@ class AuthService:
                     status=resp.status_code,
                     body=resp.text,
                 )
-                raise ValidationError(f"Google token exchange failed: {resp.text}")
+                raise ValidationError("Google token exchange failed. Please try signing in again.")
             return cast(dict[str, Any], resp.json())
 
     def verify_google_id_token(self, raw_id_token: str) -> dict[str, Any]:

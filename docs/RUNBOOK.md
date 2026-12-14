@@ -82,8 +82,15 @@ When rotating `TOKEN_ENCRYPTION_KEY`:
 3. Update `TOKEN_ENCRYPTION_KEY` and `TOKEN_KEY_VERSION=2` in your production environment variables.
 4. Restart the API and Worker containers.
 
+### Important: Production Pre-Boot Requirements
+- Set `ENVIRONMENT=production` (or `staging`) and configure **all** required secrets (`APP_SECRET_KEY`, `TOKEN_ENCRYPTION_KEY`, `SUPABASE_SECRET_KEY`, `GROQ_API_KEY`, `TELEGRAM_WEBHOOK_SECRET`, `CRON_SECRET`, and `METRICS_TOKEN` if `METRICS_ENABLED=true`, each >= 32 characters) **before** first boot. The API and worker fail fast at startup if any required secret is missing, short, or a placeholder.
+- Set `ENABLE_IN_PROCESS_SCHEDULER=false` whenever running the separate ARQ worker (`render.yaml` / `render.staging.yaml`).
+- Set `TRUSTED_PROXY_IPS` to your platform's internal proxy CIDRs (uvicorn proxy-header trust is disabled; the app's `get_client_ip` is the single source of truth).
+- Optional `TOKEN_INDEX_KEY`: a dedicated 32-byte key for HMAC blind indexes so indexes remain stable across `TOKEN_ENCRYPTION_KEY` rotations.
+- **Note on Supabase CI migrations:** Supabase's direct DB host may be IPv6-only on GitHub Actions runners; if `supabase db push` cannot reach the direct host, use the Supabase **session/transaction pooler** connection string.
+
 ### 4.2 Data Retention Cleanup
-Run the retention cleanup job regularly (e.g. daily cron) to prune raw email bodies older than 30 days while retaining AI summaries:
+Retention runs automatically every day at `03:00 UTC` via the ARQ worker (`retention_cron_job`), encrypt-pruning email bodies older than 30 days (`pruned=true`) and deleting expired sessions, link tokens, and callback tokens. You can also run it manually:
 ```bash
 uv run python scripts/cleanup_retention.py --days 30
 ```

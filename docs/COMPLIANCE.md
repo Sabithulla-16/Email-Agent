@@ -9,7 +9,7 @@ This document describes only the data processing, retention, and privacy control
 | User profile (`email`, `name`, `timezone`) | Supabase Postgres (`users`) | Encrypted transport (HTTPS); access restricted via Service Role on backend | Deleted on `DELETE /api/v1/account` or `/deleteaccount` |
 | Google OAuth refresh token | Supabase Postgres (`oauth_tokens`) | Encrypted at rest with **AES-256-GCM** (`TokenVault`) | Revoked via Google OAuth revoke endpoint & deleted on account deletion |
 | Google OAuth access token | Redis (`gmail_access_token:{user_id}`) | Encrypted with `TokenVault`; short TTL (`<= 1 hour`) | Expires automatically |
-| Synced email metadata & body | Supabase Postgres (`emails`) | Redacted before LLM calls (`redactor.py`); retention cleanup (`retention_service.py`) | Deleted on account deletion or retention cleanup |
+| Synced email metadata & body | Supabase Postgres (`emails`) | Redacted before LLM calls (`redactor.py`); daily ARQ retention cron (`retention_cron_job`) encrypt-prunes bodies >30 days (`pruned=true`) | Deleted on account deletion or daily retention cleanup |
 | Drafts & draft versions | Supabase Postgres (`drafts`, `draft_versions`) | Requires explicit user approval before sending | Deleted on account deletion |
 | Personal Groq API key (BYOK) | Supabase Postgres (`users.prefs`) | Encrypted at rest with **AES-256-GCM** (`enc:v1:...`) | Removed via `/removekey` or account deletion |
 | Audit log (`audit_log`) | Supabase Postgres (`audit_log`) | Stores only `user_id`, `action`, `entity`, `entity_id`, `ts`, and non-PII `meta` | `user_id` set to `NULL` on user deletion (`ON DELETE SET NULL`) |

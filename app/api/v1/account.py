@@ -35,8 +35,20 @@ async def delete_user_account_data(
     user_repo: UserRepo,
     auth_service: AuthService,
 ) -> dict[str, Any]:
-    """Revoke Google OAuth token and delete all user data across tables."""
+    """Set tombstone, revoke Google OAuth token, purge Redis keys, and delete all user data."""
     uid = str(user_id)
+    client = user_repo.client
+
+    # 0. Tombstone user immediately so running syncs / queued jobs abort and cannot recreate rows
+    try:
+        await (
+            client.table("users")
+            .update({"deleted_at": datetime.now(UTC).isoformat()})
+            .eq("id", uid)
+            .execute()
+        )
+    except Exception as exc:
+        logger.warning("account_delete_tombstone_error", user_id=uid, error=str(exc))
 
     # 1. Best-effort Google refresh token revocation
     try:
@@ -50,8 +62,26 @@ async def delete_user_account_data(
     except Exception as exc:
         logger.warning("google_token_revoke_best_effort_failed", user_id=uid, error=str(exc))
 
-    # 2. Delete user-owned records across tables (order respects FK constraints)
-    client = user_repo.client
+    # 2. Best-effort Redis cache / rate-limit key purge
+    try:
+        from app.queue.redis import get_redis
+
+        redis = get_redis()
+        if redis is not None:
+            await redis.delete(f"gmail_access_token:{uid}")
+            day_str = datetime.now(UTC).strftime("%Y-%m-%d")
+            await redis.delete(
+                f"sync_calls:{uid}:{day_str}",
+                f"llm_calls:{uid}:{day_str}",
+                f"rl:export:user:{uid}",
+                f"rl:sync:user:{uid}",
+                f"rl:qa:user:{uid}",
+                f"rl:draft:user:{uid}",
+            )
+    except Exception as exc:
+        logger.warning("account_delete_redis_purge_error", user_id=uid, error=str(exc))
+
+    # 3. Delete user-owned records across tables (order respects FK constraints)
     tables_by_user = [
         "scheduled_emails",
         "drafts",

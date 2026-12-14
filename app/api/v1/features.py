@@ -1,6 +1,6 @@
 """Feature-flagged extension endpoints (Rules, Smart Actions, Followups, Q&A, Extractors)."""
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
@@ -45,7 +45,9 @@ def check_feature_flag(user: UserRow, flag_name: str) -> None:
 class RuleCreatePayload(BaseModel):
     condition: dict[str, Any]
     action: dict[str, Any]
-    trust_level: str = Field(default="suggest", description="suggest, act_notify, or auto")
+    trust_level: Literal["suggest", "act_notify", "auto"] = Field(
+        default="suggest", description="suggest, act_notify, or auto"
+    )
 
 
 @router.get("/rules", response_model=list[RuleRow])

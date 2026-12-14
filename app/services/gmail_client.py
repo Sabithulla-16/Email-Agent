@@ -27,7 +27,7 @@ class GmailClient:
     def _get_service(self) -> Resource:
         if self._service is None:
             creds = Credentials(token=self.access_token)  # type: ignore[no-untyped-call]
-            self._service = build("gmail", "v1", credentials=creds, cache_discovery=False)
+            self._service = build("gmail", "v1", credentials=creds, cache_discovery=True)
         return self._service
 
     async def list_messages(

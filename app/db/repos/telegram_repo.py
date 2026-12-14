@@ -24,7 +24,7 @@ class TelegramRepo(BaseRepo):
         async def _query() -> list[dict[str, Any]]:
             res = await (
                 self.client.table("telegram_links")
-                .select("*")
+                .select("user_id,chat_id,is_active,linked_at,updated_at")
                 .eq("chat_id", chat_id)
                 .eq("is_active", True)
                 .execute()
@@ -40,7 +40,7 @@ class TelegramRepo(BaseRepo):
         async def _query() -> list[dict[str, Any]]:
             res = await (
                 self.client.table("telegram_links")
-                .select("*")
+                .select("user_id,chat_id,is_active,linked_at,updated_at")
                 .eq("user_id", str(user_id))
                 .eq("is_active", True)
                 .execute()
@@ -218,7 +218,7 @@ class TelegramRepo(BaseRepo):
         async def _query_select() -> list[dict[str, Any]]:
             res = await (
                 self.client.table("pending_interactions")
-                .select("*")
+                .select("chat_id,user_id,draft_id,type,expires_at,created_at")
                 .eq("chat_id", chat_id)
                 .gt("expires_at", now_iso)
                 .execute()

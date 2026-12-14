@@ -14,6 +14,16 @@ from app.models.db import (
     EmailRow,
 )
 
+_EMAIL_COLS = (
+    "id,user_id,gmail_msg_id,thread_id,rfc_message_id,sender,sender_email,reply_to,"
+    "subject,received_at,snippet,body_clean,has_attachments,list_unsubscribe,labels,"
+    "created_at,updated_at"
+)
+_ANALYSIS_COLS = (
+    "email_id,category,needs_reply,priority,summary,action_items,deadline,"
+    "confidence,risk_flags,model,prompt_version,tokens_in,tokens_out,latency_ms,created_at"
+)
+
 _ENCRYPTED_EMAIL_FIELDS = (
     "sender",
     "sender_email",
@@ -92,7 +102,7 @@ class EmailRepo(BaseRepo):
         async def _query() -> list[dict[str, Any]]:
             res = (
                 await self.client.table("emails")
-                .select("*")
+                .select(_EMAIL_COLS)
                 .eq("id", str(email_id))
                 .eq("user_id", str(user_id))
                 .execute()
@@ -108,7 +118,12 @@ class EmailRepo(BaseRepo):
         """Internal unscoped lookup; callers must prefer tenant-scoped get_by_id."""
 
         async def _query() -> list[dict[str, Any]]:
-            res = await self.client.table("emails").select("*").eq("id", str(email_id)).execute()
+            res = (
+                await self.client.table("emails")
+                .select(_EMAIL_COLS)
+                .eq("id", str(email_id))
+                .execute()
+            )
             return cast(list[dict[str, Any]], res.data)
 
         data = await self._execute_with_retry(_query)
@@ -191,7 +206,7 @@ class EmailRepo(BaseRepo):
         async def _query() -> list[dict[str, Any]]:
             res = await (
                 self.client.table("email_analysis")
-                .select("*")
+                .select(_ANALYSIS_COLS)
                 .eq("email_id", str(email_id))
                 .execute()
             )
@@ -201,6 +216,30 @@ class EmailRepo(BaseRepo):
         if not data:
             return None
         return EmailAnalysisRow.model_validate(self._decrypt_analysis_row(data[0]))
+
+    async def get_analyses_by_email_ids(
+        self, email_ids: list[UUID | str]
+    ) -> dict[UUID, EmailAnalysisRow]:
+        """Bulk-fetch analyses for multiple email IDs in a single query."""
+        if not email_ids:
+            return {}
+        id_strs = [str(eid) for eid in email_ids]
+
+        async def _query() -> list[dict[str, Any]]:
+            res = await (
+                self.client.table("email_analysis")
+                .select(_ANALYSIS_COLS)
+                .in_("email_id", id_strs)
+                .execute()
+            )
+            return cast(list[dict[str, Any]], res.data or [])
+
+        data = await self._execute_with_retry(_query)
+        result: dict[UUID, EmailAnalysisRow] = {}
+        for row in data:
+            parsed = EmailAnalysisRow.model_validate(self._decrypt_analysis_row(row))
+            result[parsed.email_id] = parsed
+        return result
 
     async def match_similar_emails(
         self,

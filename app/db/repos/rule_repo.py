@@ -26,7 +26,7 @@ class RuleRepo(BaseRepo):
         async def _query() -> list[dict[str, Any]]:
             res = await (
                 self.client.table("rules")
-                .select("*")
+                .select("id,user_id,condition,action,trust_level,enabled,created_at,updated_at")
                 .eq("user_id", str(user_id))
                 .order("created_at", desc=False)
                 .execute()

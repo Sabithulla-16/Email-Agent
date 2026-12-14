@@ -81,7 +81,7 @@ class FollowupService:
         try:
             res = await (
                 self.client.table("commitments")
-                .select("*")
+                .select("id,user_id,email_id,promise,promised_to,due_date,status,created_at")
                 .eq("user_id", str(user_id))
                 .eq("status", "open")
                 .order("created_at", desc=True)
@@ -145,7 +145,7 @@ class FollowupService:
         try:
             res = await (
                 self.client.table("followups")
-                .select("*")
+                .select("id,user_id,email_id,recipient,subject,sent_at,due_at,resolved,created_at")
                 .eq("user_id", str(user_id))
                 .eq("resolved", False)
                 .order("due_at", desc=False)

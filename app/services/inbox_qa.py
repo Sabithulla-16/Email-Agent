@@ -85,20 +85,30 @@ class InboxQAService:
                 "citations": [],
             }
 
-        # 2. Build digested email catalog (Sender, Subject, Date, Summary)
+        # 2. Build digested email catalog (bulk-fetch analyses to avoid N+1 queries)
+        analyses_by_id: dict[Any, Any] = {}
+        if hasattr(self.email_repo, "get_analyses_by_email_ids"):
+            try:
+                analyses_by_id = await self.email_repo.get_analyses_by_email_ids(
+                    [em.id for em in emails]
+                )
+            except Exception:
+                analyses_by_id = {}
+
         catalog_entries: list[str] = []
         indexed_emails: dict[int, Any] = {}
 
         for idx, em in enumerate(emails, start=1):
             indexed_emails[idx] = em
-            # Retrieve cached analysis summary or generate fallback digest
             summary_text = ""
-            try:
-                analysis = await self.email_repo.get_analysis(em.id)
-                if analysis and analysis.summary:
-                    summary_text = analysis.summary
-            except Exception:
-                pass
+            analysis = analyses_by_id.get(em.id)
+            if analysis is None and not hasattr(self.email_repo, "get_analyses_by_email_ids"):
+                try:
+                    analysis = await self.email_repo.get_analysis(em.id)
+                except Exception:
+                    analysis = None
+            if analysis and getattr(analysis, "summary", None):
+                summary_text = analysis.summary
 
             if not summary_text:
                 summary_text = (em.snippet or em.subject or "No content available.")[:250]
@@ -222,18 +232,29 @@ class InboxQAService:
                 user_key = None
 
         emails = await self.email_repo.list_by_user(user_id=user_id, limit=limit)
+        analyses_by_id: dict[Any, Any] = {}
+        if hasattr(self.email_repo, "get_analyses_by_email_ids"):
+            try:
+                analyses_by_id = await self.email_repo.get_analyses_by_email_ids(
+                    [em.id for em in emails]
+                )
+            except Exception:
+                analyses_by_id = {}
+
         catalog_entries: list[str] = []
         indexed_emails: dict[int, Any] = {}
 
         for idx, em in enumerate(emails, start=1):
             indexed_emails[idx] = em
             summary_text = ""
-            try:
-                analysis = await self.email_repo.get_analysis(em.id)
-                if analysis and analysis.summary:
-                    summary_text = analysis.summary
-            except Exception:
-                pass
+            analysis = analyses_by_id.get(em.id)
+            if analysis is None and not hasattr(self.email_repo, "get_analyses_by_email_ids"):
+                try:
+                    analysis = await self.email_repo.get_analysis(em.id)
+                except Exception:
+                    analysis = None
+            if analysis and getattr(analysis, "summary", None):
+                summary_text = analysis.summary
             if not summary_text:
                 summary_text = (em.snippet or em.subject or "No content available.")[:250]
             date_str = em.received_at.strftime("%Y-%m-%d %H:%M") if em.received_at else "Recent"

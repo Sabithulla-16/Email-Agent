@@ -30,5 +30,12 @@ Tracks every issue ID from `PRODUCTION_REMEDIATION_PLAN.md` across Phase 1, Phas
 | MEDIUM-7 | RLS bypassed by service key; isolation is convention only | done | `fix/wp12-13-isolation-vault` | `tests/test_wp12_13_isolation_vault.py` |
 | LOW-12 | Blind indexes break on key rotation | done | `fix/wp12-13-isolation-vault` | `tests/test_wp12_13_isolation_vault.py` |
 | LOW-13 | Decryption fails open on malformed input | done | `fix/wp12-13-isolation-vault` | `tests/test_wp12_13_isolation_vault.py` |
-| LOW-2..8 | Documentation drift | pending | — | — |
-| LOW-11,14..17 | Misc hardening & cleanup | pending | — | — |
+| LOW-2..8 | Documentation drift | done | `fix/wp14-15-docs-misc-carryover` | `tests/test_wp14_15.py`, `LICENSE`, `README.md`, `docs/` |
+| LOW-11,14..17 | Misc hardening & cleanup | done | `fix/wp14-15-docs-misc-carryover` | `tests/test_wp14_15.py`, zero `select("*")` |
+| Sec5-1 | Account deletion tombstone & Redis purge | done | `fix/wp14-15-docs-misc-carryover` | `tests/test_wp14_15.py` |
+| Sec5-2 | Narrowest Gmail scopes | done | `fix/wp14-15-docs-misc-carryover` | `tests/test_wp14_15.py` |
+| Sec5-3 | Gitleaks secret history scan | needs-owner | `.github/workflows/gitleaks.yml` | Requires GitHub Actions / local gitleaks |
+| Sec5-4 | Metrics token constant-time compare | already-satisfied | `app/main.py` | `tests/test_production_readiness.py` |
+| Sec5-5 | Migrations in CI (IPv6 pooler note) | done | `fix/wp14-15-docs-misc-carryover` | `.github/workflows/migrate.yml`, `docs/RUNBOOK.md` |
+| Sec5-6 | Branch protection & GitHub prod environment | needs-owner | — | Requires GitHub repo admin settings |
+| Sec5-7 | Staging smoke test | needs-owner | — | Requires live staging deployment |
