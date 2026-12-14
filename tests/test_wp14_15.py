@@ -52,7 +52,7 @@ def test_gmail_client_enables_discovery_cache() -> None:
 @pytest.mark.asyncio
 async def test_rule_trust_level_rejects_invalid_value_with_422() -> None:
     """LOW-16: Invalid trust_level returns field-level 422."""
-    from app.api.deps import get_current_user, verify_csrf
+    from app.api.deps import get_current_user, get_rule_repo, verify_csrf
 
     now = datetime.now(UTC)
     caller = UserRow(
@@ -64,6 +64,7 @@ async def test_rule_trust_level_rejects_invalid_value_with_422() -> None:
     )
     app = create_app(Settings(ENVIRONMENT="test"))
     app.dependency_overrides[get_current_user] = lambda: caller
+    app.dependency_overrides[get_rule_repo] = lambda: MagicMock()
     app.dependency_overrides[verify_csrf] = lambda: None
 
     try:
