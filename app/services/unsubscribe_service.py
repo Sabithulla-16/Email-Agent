@@ -34,27 +34,39 @@ def parse_list_unsubscribe(header_val: str | None) -> tuple[str | None, str | No
     return https_url, mailto_val
 
 
-def is_safe_public_url(url: str) -> bool:
-    """Validate that URL is HTTPS and does not resolve to private/loopback IPs (SSRF guard)."""
+def _resolve_safe_public_ip(url: str) -> tuple[bool, str | None, str | None]:
+    """Validate HTTPS URL, reject private/loopback/mapped IPs, and return (ok, ip, hostname)."""
     try:
         parsed = urlparse(url)
         if parsed.scheme.lower() != "https" or not parsed.hostname:
-            return False
+            return False, None, None
         infos = socket.getaddrinfo(parsed.hostname, None)
+        first_ip: str | None = None
         for info in infos:
-            ip_str = info[4][0]
+            ip_str = str(info[4][0])
             ip_obj = ipaddress.ip_address(ip_str)
+            if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped:
+                ip_obj = ip_obj.ipv4_mapped
             if (
                 ip_obj.is_private
                 or ip_obj.is_loopback
                 or ip_obj.is_link_local
                 or ip_obj.is_reserved
                 or ip_obj.is_multicast
+                or ip_obj.is_unspecified
             ):
-                return False
-        return True
+                return False, None, None
+            if first_ip is None:
+                first_ip = str(ip_obj)
+        return (first_ip is not None), first_ip, parsed.hostname
     except Exception:
-        return False
+        return False, None, None
+
+
+def is_safe_public_url(url: str) -> bool:
+    """Validate that URL is HTTPS and does not resolve to private/loopback IPs (SSRF guard)."""
+    ok, _, _ = _resolve_safe_public_ip(url)
+    return ok
 
 
 class UnsubscribeService:
@@ -98,28 +110,52 @@ class UnsubscribeService:
         https_url, mailto_val = parse_list_unsubscribe(email.list_unsubscribe)
         unsub_method = "none"
 
-        if https_url and is_safe_public_url(https_url):
+        safe_ok, resolved_ip, resolved_host = (
+            _resolve_safe_public_ip(https_url) if https_url else (False, None, None)
+        )
+        if https_url and safe_ok and resolved_ip and resolved_host:
             try:
                 async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
                     current_url = https_url
+                    cur_ip = resolved_ip
+                    cur_host = resolved_host
                     resp: httpx.Response | None = None
                     for _ in range(4):
+                        parsed_cur = urlparse(current_url)
+                        port_suffix = f":{parsed_cur.port}" if parsed_cur.port else ""
+                        ip_host = f"[{cur_ip}]" if ":" in cur_ip else cur_ip
+                        pinned_url = parsed_cur._replace(netloc=f"{ip_host}{port_suffix}").geturl()
+                        req_headers = {"Host": cur_host}
+                        req_ext = {"sni_hostname": cur_host}
                         resp = await client.post(
-                            current_url,
+                            pinned_url,
                             data={"List-Unsubscribe": "One-Click"},
+                            headers=req_headers,
+                            extensions=req_ext,
                         )
                         if resp.status_code in (301, 302, 303, 307, 308):
                             loc = resp.headers.get("location", "")
                             next_url = urljoin(current_url, loc)
-                            if not is_safe_public_url(next_url):
+                            n_ok, n_ip, n_host = _resolve_safe_public_ip(next_url)
+                            if not n_ok or not n_ip or not n_host:
                                 logger.warning("ssrf_redirect_blocked", target=next_url)
                                 resp = None
                                 break
                             current_url = next_url
+                            cur_ip = n_ip
+                            cur_host = n_host
                             continue
                         break
                     if resp is not None and resp.status_code >= 400:
-                        resp = await client.get(current_url)
+                        parsed_cur = urlparse(current_url)
+                        port_suffix = f":{parsed_cur.port}" if parsed_cur.port else ""
+                        ip_host = f"[{cur_ip}]" if ":" in cur_ip else cur_ip
+                        pinned_url = parsed_cur._replace(netloc=f"{ip_host}{port_suffix}").geturl()
+                        resp = await client.get(
+                            pinned_url,
+                            headers={"Host": cur_host},
+                            extensions={"sni_hostname": cur_host},
+                        )
                     if resp is not None and resp.status_code < 400:
                         unsub_method = "https"
             except Exception as exc:

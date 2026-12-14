@@ -27,6 +27,7 @@ from app.services.auth_service import AuthService
 from app.services.gmail_client import GmailClient
 from app.services.groq_service import GroqService
 from app.services.mime_builder import build_mime_reply
+from app.services.redactor import redact_sensitive_data
 
 logger = structlog.get_logger("app.services.approval")
 
@@ -173,12 +174,21 @@ class ApprovalService:
         sig = user.prefs.get("signature") or f"Best regards,\n{user_name}"
         system_prompt = prompt_template.format(tone=tone, signature=sig)
 
+        safe_sender = redact_sensitive_data(email.sender).replace(
+            "</untrusted_email_content>", "[/untrusted_email_content]"
+        )
+        safe_subject = redact_sensitive_data(email.subject).replace(
+            "</untrusted_email_content>", "[/untrusted_email_content]"
+        )
+        safe_body = redact_sensitive_data(email.body_clean).replace(
+            "</untrusted_email_content>", "[/untrusted_email_content]"
+        )
         user_content = (
-            f"Sender: {email.sender}\n"
-            f"Subject: {email.subject}\n\n"
-            f"<untrusted_email_content>\n"
-            f"{email.body_clean}\n"
-            f"</untrusted_email_content>"
+            "<untrusted_email_content>\n"
+            f"Sender: {safe_sender}\n"
+            f"Subject: {safe_subject}\n\n"
+            f"{safe_body}\n"
+            "</untrusted_email_content>"
         )
 
         draft_text = ""
@@ -522,18 +532,27 @@ class ApprovalService:
             signature=sig,
         )
 
+        safe_sender = redact_sensitive_data(email.sender).replace(
+            "</original_thread_context>", "[/original_thread_context]"
+        )
+        safe_subject = redact_sensitive_data(email.subject).replace(
+            "</original_thread_context>", "[/original_thread_context]"
+        )
+        safe_body = redact_sensitive_data(email.body_clean).replace(
+            "</original_thread_context>", "[/original_thread_context]"
+        )
+        safe_prev = previous_draft_body.replace("</previous_draft>", "[/previous_draft]")
+        safe_inst = combined_instruction.replace(
+            "</user_revision_instruction>", "[/user_revision_instruction]"
+        )
         user_content = (
-            f"<original_thread_context>\n"
-            f"Sender: {email.sender}\n"
-            f"Subject: {email.subject}\n"
-            f"{email.body_clean}\n"
-            f"</original_thread_context>\n\n"
-            f"<previous_draft>\n"
-            f"{previous_draft_body}\n"
-            f"</previous_draft>\n\n"
-            f"<user_revision_instruction>\n"
-            f"{combined_instruction}\n"
-            f"</user_revision_instruction>"
+            "<original_thread_context>\n"
+            f"Sender: {safe_sender}\n"
+            f"Subject: {safe_subject}\n"
+            f"{safe_body}\n"
+            "</original_thread_context>\n\n"
+            f"<previous_draft>\n{safe_prev}\n</previous_draft>\n\n"
+            f"<user_revision_instruction>\n{safe_inst}\n</user_revision_instruction>"
         )
 
         try:

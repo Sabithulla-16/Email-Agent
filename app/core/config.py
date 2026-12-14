@@ -152,6 +152,9 @@ class Settings(BaseSettings):
     METRICS_ENABLED: bool = False
     METRICS_TOKEN: SecretStr | None = None
 
+    # Dedicated Cron Trigger Secret (never reuse TELEGRAM_WEBHOOK_SECRET)
+    CRON_SECRET: SecretStr | None = None
+
     # Feature Flags
     FEATURE_VOICE_BRIEFING: bool = True
     FEATURE_SMART_ACTIONS: bool = True

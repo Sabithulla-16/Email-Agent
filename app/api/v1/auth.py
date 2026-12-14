@@ -33,18 +33,19 @@ async def google_auth_start(
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
     settings: Annotated[Settings, Depends(get_settings)],
     redirect: bool = False,
-    chat_id: int | None = None,
+    link_token: str | None = None,
 ) -> Any:
-    """Initiate Google OAuth 2.0 PKCE flow (supports Telegram bot linking via chat_id)."""
+    """Initiate Google OAuth 2.0 PKCE flow (supports Telegram bot linking via signed link_token)."""
     verifier, challenge = auth_service.generate_pkce_pair()
-    msg_id = await get_start_message_id(chat_id) if chat_id else None
-    if chat_id and msg_id:
-        client_state = f"tg_{chat_id}_{msg_id}"
-    elif chat_id:
-        client_state = f"tg_{chat_id}"
+    verified_chat_id = auth_service.verify_telegram_link_token(link_token) if link_token else None
+    msg_id = await get_start_message_id(verified_chat_id) if verified_chat_id else None
+    if verified_chat_id and msg_id:
+        client_state = f"tg_{verified_chat_id}_{msg_id}"
+    elif verified_chat_id:
+        client_state = f"tg_{verified_chat_id}"
     else:
         client_state = "web"
-    # Embed encrypted verifier in signed state so callback works even if browser drops cookies
+    # Embed encrypted verifier in signed state while still binding callback to oauth_verifier cookie
     state = auth_service.create_signed_state(code_verifier=verifier, client_state=client_state)
     auth_url = auth_service.build_authorization_url(
         code_challenge=challenge, state=state, prompt_consent=True
@@ -59,8 +60,8 @@ async def google_auth_start(
         "path": "/",
     }
 
-    # If chat_id is present or redirect=True, immediately redirect user to Google consent page
-    if redirect or chat_id is not None:
+    # If link_token is present or redirect=True, immediately redirect user to Google consent page
+    if redirect or verified_chat_id is not None:
         red_resp = RedirectResponse(url=auth_url, status_code=status.HTTP_302_FOUND)
         red_resp.set_cookie("oauth_verifier", verifier, **cookie_kwargs)  # type: ignore[arg-type]
         return red_resp
@@ -83,11 +84,13 @@ async def google_auth_callback(
     oauth_verifier: Annotated[str | None, Cookie()] = None,
 ) -> Any:
     """Complete Google OAuth callback, establish session, and link Telegram if requested."""
-    # Validate signed HMAC state and recover verifier fallback if cookie is missing
-    client_state, state_verifier = auth_service.verify_signed_state(state)
-    verifier_to_use = oauth_verifier or state_verifier
-    if not verifier_to_use:
-        raise ValidationError("Missing OAuth PKCE verifier. Flow may have expired.")
+    # Validate signed HMAC state and require browser-bound oauth_verifier HttpOnly cookie
+    client_state, _state_verifier = auth_service.verify_signed_state(state)
+    if not oauth_verifier:
+        raise ValidationError(
+            "Missing OAuth PKCE verifier cookie. Please restart sign-in in the same browser."
+        )
+    verifier_to_use = oauth_verifier
 
     user_agent = request.headers.get("user-agent")
     ip = request.client.host if request.client else None

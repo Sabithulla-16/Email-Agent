@@ -437,21 +437,30 @@ class TelegramService:
             await self._handle_command(chat_id, text)
             return
 
+        # Helper to ensure in-flight states belong to a still-active Telegram link
+        async def _verify_active_link(expected_user_id: Any) -> bool:
+            active_link = await self.telegram_repo.get_link_by_chat_id(chat_id)
+            if not active_link or getattr(active_link, "is_active", True) is False:
+                return False
+            return str(active_link.user_id) == str(expected_user_id)
+
         # 3. In-flight /create compose state processing (e.g. user answering recipient)
         compose_state = _PENDING_COMPOSE_STATES.get(chat_id)
         if compose_state and (time.time() - compose_state.get("created_at", 0) < 600):
-            if "recipient" not in compose_state:
-                found_email = extract_email_address(text)
-                if found_email:
-                    _PENDING_COMPOSE_STATES.pop(chat_id, None)
-                    await self._execute_custom_draft_creation(
-                        chat_id=chat_id,
-                        user_id=compose_state["user_id"],
-                        recipient=found_email,
-                        instruction=compose_state["instruction"],
-                    )
-                    return
-                else:
+            if not await _verify_active_link(compose_state["user_id"]):
+                _PENDING_COMPOSE_STATES.pop(chat_id, None)
+            else:
+                if "recipient" not in compose_state:
+                    found_email = extract_email_address(text)
+                    if found_email:
+                        _PENDING_COMPOSE_STATES.pop(chat_id, None)
+                        await self._execute_custom_draft_creation(
+                            chat_id=chat_id,
+                            user_id=compose_state["user_id"],
+                            recipient=found_email,
+                            instruction=compose_state["instruction"],
+                        )
+                        return
                     await self.telegram_client.send_message(
                         chat_id=chat_id,
                         text=(
@@ -461,24 +470,34 @@ class TelegramService:
                         ),
                     )
                     return
-            elif "instruction" not in compose_state:
-                _PENDING_COMPOSE_STATES.pop(chat_id, None)
-                await self._execute_custom_draft_creation(
-                    chat_id=chat_id,
-                    user_id=compose_state["user_id"],
-                    recipient=compose_state["recipient"],
-                    instruction=text,
-                )
-                return
+                if "instruction" not in compose_state:
+                    _PENDING_COMPOSE_STATES.pop(chat_id, None)
+                    await self._execute_custom_draft_creation(
+                        chat_id=chat_id,
+                        user_id=compose_state["user_id"],
+                        recipient=compose_state["recipient"],
+                        instruction=text,
+                    )
+                    return
 
         # 3.4 In-flight post-schedule edit state (/manage -> edit content/recipient/time)
         edit_state = _PENDING_SCHEDULE_EDIT_STATES.get(chat_id)
         if edit_state and (time.time() - edit_state.get("created_at", 0) < 900):
-            await self._apply_scheduled_edit(chat_id=chat_id, edit_state=edit_state, text=text)
-            return
+            if not await _verify_active_link(edit_state["user_id"]):
+                _PENDING_SCHEDULE_EDIT_STATES.pop(chat_id, None)
+            else:
+                await self._apply_scheduled_edit(chat_id=chat_id, edit_state=edit_state, text=text)
+                return
 
         # 3.5 In-flight /schedule 3-step & preview state (content -> recipient -> timing -> review)
         sched_state = _PENDING_SCHEDULE_STATES.get(chat_id)
+        if (
+            sched_state
+            and (time.time() - sched_state.get("created_at", 0) < 900)
+            and not await _verify_active_link(sched_state["user_id"])
+        ):
+            _PENDING_SCHEDULE_STATES.pop(chat_id, None)
+            sched_state = None
         if sched_state and (time.time() - sched_state.get("created_at", 0) < 900):
             if sched_state.get("stage") == "review" and sched_state.get("awaiting_revision"):
                 sched_state["awaiting_revision"] = False
@@ -553,7 +572,11 @@ class TelegramService:
 
         # 4. Pending Interaction Processing (e.g. revision text reply)
         pending = await self.telegram_repo.get_and_clear_pending_interaction(chat_id)
-        if pending and pending.type == "revision_instruction":
+        if (
+            pending
+            and pending.type == "revision_instruction"
+            and await _verify_active_link(pending.user_id)
+        ):
             await self._apply_text_revision(
                 chat_id=chat_id,
                 user_id=pending.user_id,
@@ -728,7 +751,8 @@ class TelegramService:
                 )
             else:
                 base = self.settings.PUBLIC_BASE_URL.rstrip("/")
-                connect_url = f"{base}/api/v1/auth/google?chat_id={chat_id}"
+                link_token = self.approval_service.auth_service.create_telegram_link_token(chat_id)
+                connect_url = f"{base}/api/v1/auth/google?link_token={link_token}"
                 reply_markup = {
                     "inline_keyboard": [
                         [
@@ -906,7 +930,8 @@ class TelegramService:
 
         elif cmd == "/reconnect":
             base = self.settings.PUBLIC_BASE_URL.rstrip("/")
-            connect_url = f"{base}/api/v1/auth/google?chat_id={chat_id}"
+            link_token = self.approval_service.auth_service.create_telegram_link_token(chat_id)
+            connect_url = f"{base}/api/v1/auth/google?link_token={link_token}"
             await self.telegram_client.send_message(
                 chat_id=chat_id,
                 text=(
@@ -1215,7 +1240,7 @@ class TelegramService:
                 else:
                     lines = []
                     for c in commitments[:5]:
-                        due = c.get("due_date", "Pending")
+                        due = escape_html(str(c.get("due_date", "Pending")))
                         promise = c.get("promise", "")
                         lines.append(f"• <b>{escape_html(promise)}</b> (Due: {due})")
                     await self.telegram_client.send_message(

@@ -129,6 +129,35 @@ class AuthService:
 
         return client_state, recovered_verifier
 
+    def create_telegram_link_token(self, chat_id: int) -> str:
+        """Create short-lived HMAC-signed token binding a Telegram chat_id for OAuth start."""
+        ts = str(int(time.time()))
+        nonce = secrets.token_hex(8)
+        raw = f"{ts}:{nonce}:{chat_id}"
+        secret = self.settings.APP_SECRET_KEY.get_secret_value().encode("utf-8")
+        sig = hmac.new(secret, raw.encode("utf-8"), hashlib.sha256).hexdigest()
+        return f"{raw}:{sig}"
+
+    def verify_telegram_link_token(self, token: str, max_age_seconds: int = 600) -> int:
+        """Verify HMAC-signed Telegram link token and return chat_id."""
+        parts = token.split(":")
+        if len(parts) != 4:
+            raise ValidationError("Invalid Telegram link token")
+        ts_str, nonce, chat_id_str, sig = parts
+        try:
+            ts = int(ts_str)
+            chat_id = int(chat_id_str)
+        except ValueError:
+            raise ValidationError("Invalid Telegram link token payload") from None
+        if time.time() - ts > max_age_seconds:
+            raise ValidationError("Telegram link token expired. Please run /start again.")
+        raw = f"{ts_str}:{nonce}:{chat_id_str}"
+        secret = self.settings.APP_SECRET_KEY.get_secret_value().encode("utf-8")
+        expected_sig = hmac.new(secret, raw.encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected_sig):
+            raise ValidationError("Invalid Telegram link token signature")
+        return chat_id
+
     def build_authorization_url(
         self,
         code_challenge: str,

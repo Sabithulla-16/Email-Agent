@@ -86,11 +86,15 @@ class TokenVault:
             raise TokenVaultError(f"Failed to decrypt token: {exc}") from exc
 
     def encrypt_field(self, plaintext: str | None) -> str | None:
-        """Encrypt a string field with an embedded version prefix (idempotent)."""
+        """Encrypt a string field with an embedded version prefix."""
         if plaintext is None or plaintext == "":
             return plaintext
         if plaintext.startswith(ENC_PREFIX):
-            return plaintext
+            try:
+                self.decrypt_field(plaintext)
+                return plaintext
+            except TokenVaultError:
+                pass
         ciphertext_b64, ver = self.encrypt(plaintext)
         return f"{ENC_PREFIX}{ver}:{ciphertext_b64}"
 

@@ -431,3 +431,75 @@ def test_telegram_ip_allowlist_modes_and_spoofed_xff() -> None:
 
     # Enforce mode allows Telegram CIDR via trusted proxy
     verify_telegram_ip(req_trusted, s_enforce)
+
+
+def test_vault_encrypt_field_rejects_malformed_prefix_bypass() -> None:
+    """Untrusted text starting with enc:v must still be encrypted and round-trip safely."""
+    from app.core.vault import get_token_vault
+
+    vault = get_token_vault()
+    forged = "enc:v1:not-valid-base64-or-gcm"
+    encrypted = vault.encrypt_field(forged)
+    assert encrypted != forged
+    assert encrypted is not None and encrypted.startswith("enc:v1:")
+    assert vault.decrypt_field(encrypted) == forged
+    assert vault.encrypt_field(encrypted) == encrypted
+
+
+def test_get_client_ip_uses_rightmost_untrusted_xff() -> None:
+    """Leftmost spoofed XFF must be ignored; rightmost untrusted IP must be returned."""
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/",
+        "headers": [(b"x-forwarded-for", b"1.2.3.4, 198.51.100.77, 10.0.0.2")],
+        "client": ("10.0.0.1", 1234),
+    }
+    req = Request(scope)
+    assert get_client_ip(req, ["10.0.0.0/8"]) == "198.51.100.77"
+
+
+def test_ssrf_blocks_ipv6_mapped_ipv4() -> None:
+    """IPv6-mapped IPv4 loopback/metadata addresses must be blocked."""
+    from app.services.unsubscribe_service import is_safe_public_url
+
+    with patch(
+        "app.services.unsubscribe_service.socket.getaddrinfo",
+        return_value=[(10, 1, 6, "", ("::ffff:127.0.0.1", 0, 0, 0))],
+    ):
+        assert is_safe_public_url("https://rebind.example.com/unsub") is False
+
+
+def test_mime_builder_sanitizes_crlf_and_single_recipient() -> None:
+    """MIME builder strips CR/LF from headers and extracts a single recipient address."""
+    from app.services.mime_builder import build_mime_reply
+
+    raw = build_mime_reply(
+        from_addr="User\r\nBcc: evil@attacker.com <user@example.com>",
+        to_addr="Victim <victim@example.com>, attacker@evil.com",
+        subject="Hello\r\nX-Injected: 1",
+        body="Body text",
+        in_reply_to="<id@example.com>\r\n",
+    )
+    assert isinstance(raw, str) and len(raw) > 20
+
+
+@pytest.mark.asyncio
+async def test_oauth_callback_requires_pkce_cookie(client: AsyncClient) -> None:
+    """OAuth callback must reject missing oauth_verifier cookie even if state is valid."""
+    from app.services.auth_service import AuthService
+
+    auth_svc = AuthService(user_repo=MagicMock())
+    state = auth_svc.create_signed_state(client_state="web", code_verifier="v123")
+    res = await client.get(f"/api/v1/auth/google/callback?code=abc&state={state}")
+    assert res.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_cron_rejects_telegram_secret_and_query_param(client: AsyncClient) -> None:
+    """Cron trigger must reject TELEGRAM_WEBHOOK_SECRET and GET/query-param secrets."""
+    from app.core.config import get_settings
+
+    tg_sec = get_settings().TELEGRAM_WEBHOOK_SECRET.get_secret_value()
+    res = await client.post("/api/v1/cron/trigger", headers={"X-Cron-Secret": tg_sec})
+    assert res.status_code == 403

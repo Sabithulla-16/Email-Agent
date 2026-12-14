@@ -39,12 +39,15 @@ def get_client_ip(request: Request, trusted_proxies: list[str]) -> str:
     if is_trusted_proxy:
         xff = request.headers.get("x-forwarded-for", "")
         if xff:
-            candidate = xff.split(",")[0].strip()
-            try:
-                ipaddress.ip_address(candidate)
+            for part in reversed(xff.split(",")):
+                candidate = part.strip()
+                try:
+                    addr = ipaddress.ip_address(candidate)
+                except ValueError:
+                    continue
+                if any(addr in net for net in proxy_nets):
+                    continue
                 return candidate
-            except ValueError:
-                pass
     return peer_ip
 
 

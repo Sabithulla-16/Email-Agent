@@ -53,14 +53,17 @@ async def get_current_user(
     authorization: Annotated[str | None, Header()] = None,
     x_session_token: Annotated[str | None, Header()] = None,
 ) -> UserRow:
-    """Resolve current user from HttpOnly session cookie, Bearer token, or X-Session-Token."""
-    raw_token: str | None = session_token or request.cookies.get("session_token") or x_session_token
+    """Resolve current user from Bearer token, X-Session-Token, or HttpOnly session cookie."""
+    raw_token: str | None = None
 
-    if not raw_token and bearer_creds:
+    if bearer_creds and bearer_creds.credentials.strip():
         raw_token = bearer_creds.credentials.strip()
-
-    if not raw_token and authorization and authorization.startswith("Bearer "):
+    elif authorization and authorization.startswith("Bearer "):
         raw_token = authorization.split("Bearer ", 1)[1].strip()
+    elif x_session_token:
+        raw_token = x_session_token.strip()
+    else:
+        raw_token = session_token or request.cookies.get("session_token")
 
     if not raw_token:
         logger.warning(
@@ -84,10 +87,11 @@ def verify_csrf(
     if request.method in {"GET", "HEAD", "OPTIONS"}:
         return
 
-    # Skip cookie CSRF for requests authenticated via Bearer header or X-Session-Token
+    # Skip cookie CSRF only when no session cookie is present and Bearer/X-Session-Token is used
+    has_session_cookie = bool(request.cookies.get("session_token"))
     auth_header = request.headers.get("Authorization")
     has_bearer = bool(auth_header and auth_header.startswith("Bearer "))
-    if has_bearer or bool(request.headers.get("X-Session-Token")):
+    if not has_session_cookie and (has_bearer or bool(request.headers.get("X-Session-Token"))):
         return
 
     cookie_csrf = csrf_token or request.cookies.get("csrf_token")

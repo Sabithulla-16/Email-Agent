@@ -341,7 +341,7 @@ async def test_run_user_sync_pipeline():
 @pytest.mark.asyncio
 async def test_cron_trigger_endpoint_unauthorized(client):
     """Calling /api/v1/cron/trigger without auth raises 403."""
-    res = await client.get("/api/v1/cron/trigger")
+    res = await client.post("/api/v1/cron/trigger")
     assert res.status_code == 403
 
 
@@ -354,7 +354,10 @@ async def test_cron_trigger_endpoint_authorized(client, test_settings):
         return_value={"status": "success", "claimed_users": 0, "results": []},
     ):
         secret = test_settings.APP_SECRET_KEY.get_secret_value()
-        res = await client.get(f"/api/v1/cron/trigger?secret={secret}")
+        res = await client.post(
+            "/api/v1/cron/trigger",
+            headers={"X-Cron-Secret": secret},
+        )
         assert res.status_code == 200
         data = res.json()
         assert data["ok"] is True
