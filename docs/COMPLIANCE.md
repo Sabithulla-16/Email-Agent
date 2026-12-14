@@ -34,4 +34,4 @@ This document describes only the data processing, retention, and privacy control
 
 - **Lawful Basis:** Explicit user consent via Google OAuth 2.0 PKCE and Telegram `/start` linking.
 - **Data Minimization:** PII/OTP/card patterns are redacted before Groq inference (`app/services/redactor.py`), and `audit_log` never stores email subjects or bodies.
-- **DPIA Risk Mitigations:** AES-256-GCM encryption at rest (`TOKEN_ENCRYPTION_KEY`), human-in-the-loop approval required before any email is sent, per-user rate limits and daily LLM/sync caps, and Sentry PII scrubbing.
+- **DPIA Risk Mitigations:** AES-256-GCM encryption at rest (`TOKEN_ENCRYPTION_KEY`), human-in-the-loop approval required before any AI-generated reply draft is sent (while user-initiated `/schedule` and `/unsubscribe` sends are explicitly triggered by the user and audited via `email_sent`), per-user rate limits and daily LLM/sync caps, and Sentry PII scrubbing.

@@ -17,6 +17,7 @@ from app.core.safe_fetch import (
     safe_fetch,
 )
 from app.db.repos.email_repo import EmailRepo
+from app.services.audit_service import record_audit_safe
 from app.services.auth_service import AuthService
 from app.services.gmail_client import GmailClient
 from app.services.mime_builder import build_mime_reply
@@ -133,6 +134,14 @@ class UnsubscribeService:
                 )
                 await gmail.send_raw_message(raw_b64)
                 unsub_method = "mailto"
+                await record_audit_safe(
+                    client=self.email_repo.client,
+                    action="email_sent",
+                    entity="unsubscribe",
+                    entity_id=str(email.id),
+                    user_id=str(user_id),
+                    meta={"channel": "unsubscribe_mailto"},
+                )
             except Exception as exc:
                 logger.warning("mailto_unsubscribe_failed", error=str(exc))
 

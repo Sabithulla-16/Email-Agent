@@ -1,5 +1,6 @@
 """Email Synchronization Engine: initial lookback, incremental history sync, and deduplication."""
 
+import asyncio
 import zoneinfo
 from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr, parsedate_to_datetime
@@ -134,35 +135,88 @@ class SyncService:
             # Always release lock
             await self.user_repo.release_sync_lock(user_id)
 
-    async def _initial_sync(self, user: UserRow, client: GmailClient) -> tuple[int, str | None]:
-        """Fetch emails from the last N days (default 3)."""
-        lookback_days = self.settings.SYNC_LOOKBACK_DAYS
-        cutoff_date = (datetime.now(UTC) - timedelta(days=lookback_days)).strftime("%Y/%m/%d")
-        query = f"after:{cutoff_date} -label:DRAFT -label:SPAM -label:TRASH"
+    async def _paginated_query_sync(
+        self,
+        user: UserRow,
+        client: GmailClient,
+        query: str,
+        sync_kind: str,
+    ) -> tuple[int, str | None]:
+        """Paginate list_messages up to SYNC_DAILY_CAP and fetch with bounded concurrency."""
+        cap = max(1, self.settings.SYNC_DAILY_CAP)
+        page_size = max(1, min(self.settings.SYNC_MAX_RESULTS, 100))
+        page_token: str | None = None
+        pages_consumed = 0
+        collected_ids: list[str] = []
+        truncated = False
 
-        logger.info("running_initial_sync", user_id=str(user.id), query=query)
-        msg_list_resp = await client.list_messages(
-            query=query, max_results=self.settings.SYNC_MAX_RESULTS
-        )
-        messages = msg_list_resp.get("messages", [])
+        while len(collected_ids) < cap:
+            remaining = cap - len(collected_ids)
+            resp = await client.list_messages(
+                query=query,
+                max_results=min(page_size, remaining),
+                page_token=page_token,
+            )
+            pages_consumed += 1
+            batch = resp.get("messages", []) or []
+            for m in batch:
+                msg_id = m.get("id")
+                if msg_id:
+                    collected_ids.append(msg_id)
+                    if len(collected_ids) >= cap:
+                        break
+            page_token = resp.get("nextPageToken")
+            if not page_token or not batch:
+                break
+            if len(collected_ids) >= cap:
+                truncated = True
+                break
 
+        if truncated:
+            logger.warning(
+                "sync_truncated_by_cap",
+                user_id=str(user.id),
+                sync_kind=sync_kind,
+                cap=cap,
+                pages_consumed=pages_consumed,
+                collected=len(collected_ids),
+            )
+        else:
+            logger.info(
+                "sync_pagination_completed",
+                user_id=str(user.id),
+                sync_kind=sync_kind,
+                pages_consumed=pages_consumed,
+                collected=len(collected_ids),
+            )
+
+        sem = asyncio.Semaphore(5)
+
+        async def _fetch_one(mid: str) -> str | None:
+            async with sem:
+                return await self._process_and_store_message(user, client, mid)
+
+        history_results = await asyncio.gather(*(_fetch_one(mid) for mid in collected_ids))
         synced = 0
         newest_history_id: str | None = None
-
-        for m in messages:
-            msg_id = m.get("id")
-            if not msg_id:
-                continue
-            history_id = await self._process_and_store_message(user, client, msg_id)
-            if history_id:
+        for hid in history_results:
+            if hid:
                 synced += 1
                 newest_history_id = max(
                     newest_history_id or "0",
-                    history_id,
+                    hid,
                     key=lambda x: int(x) if x.isdigit() else 0,
                 )
 
         return synced, newest_history_id
+
+    async def _initial_sync(self, user: UserRow, client: GmailClient) -> tuple[int, str | None]:
+        """Fetch emails from the last N days (default 3) across all pages up to SYNC_DAILY_CAP."""
+        lookback_days = self.settings.SYNC_LOOKBACK_DAYS
+        cutoff_date = (datetime.now(UTC) - timedelta(days=lookback_days)).strftime("%Y/%m/%d")
+        query = f"after:{cutoff_date} -label:DRAFT -label:SPAM -label:TRASH"
+        logger.info("running_initial_sync", user_id=str(user.id), query=query)
+        return await self._paginated_query_sync(user, client, query, sync_kind="initial")
 
     async def _sync_today_only(self, user: UserRow, client: GmailClient) -> tuple[int, str | None]:
         """Fetch only emails received on the current local day (after long disconnect)."""
@@ -173,29 +227,8 @@ class SyncService:
             tz = zoneinfo.ZoneInfo("Asia/Kolkata")
         today_str = datetime.now(tz).strftime("%Y/%m/%d")
         query = f"after:{today_str} -label:DRAFT -label:SPAM -label:TRASH"
-
         logger.info("running_today_only_sync", user_id=str(user.id), query=query)
-        msg_list_resp = await client.list_messages(
-            query=query, max_results=self.settings.SYNC_MAX_RESULTS
-        )
-        messages = msg_list_resp.get("messages", [])
-
-        synced = 0
-        newest_history_id: str | None = None
-        for m in messages:
-            msg_id = m.get("id")
-            if not msg_id:
-                continue
-            history_id = await self._process_and_store_message(user, client, msg_id)
-            if history_id:
-                synced += 1
-                newest_history_id = max(
-                    newest_history_id or "0",
-                    history_id,
-                    key=lambda x: int(x) if x.isdigit() else 0,
-                )
-
-        return synced, newest_history_id
+        return await self._paginated_query_sync(user, client, query, sync_kind="today_only")
 
     async def _incremental_sync(
         self, user: UserRow, client: GmailClient, start_history_id: str

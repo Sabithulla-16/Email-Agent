@@ -11,7 +11,7 @@
 
 An intelligent, autonomous, production-grade email assistant. It continuously syncs Gmail inboxes, generates executive daily digests, analyzes message intent using high-throughput Groq LLMs, drafts contextual replies in your personal voice, and delivers an interactive experience via Telegram and a modern REST API.
 
-> 🔒 **CRITICAL INVARIANT:** Email Agent **NEVER auto-sends emails**. All reply drafts require explicit human approval via the Telegram bot or web dashboard before being dispatched through the Gmail API.
+> 🔒 **CRITICAL INVARIANT:** Email Agent **NEVER auto-sends AI-generated reply drafts**. All AI reply drafts require explicit human approval via the Telegram bot or web dashboard before being dispatched through the Gmail API. (User-initiated `/schedule` messages and one-click `/unsubscribe` requests send automatically when explicitly triggered by the user and are recorded in `audit_log`.)
 
 ---
 

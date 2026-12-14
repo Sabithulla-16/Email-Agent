@@ -30,9 +30,9 @@ This document records key technical decisions, trade-offs, and rationale for Ema
 - **Decision:** Enable RLS on every table in `public` with no policies (default deny for `anon` and `authenticated`). Mark all atomic stored procedures `SECURITY INVOKER` with explicit `search_path = public, extensions`, and revoke `EXECUTE` from `PUBLIC`, `anon`, and `authenticated`.
 - **Rationale:** Enforces least privilege. Only backend requests authenticated with `SUPABASE_SECRET_KEY` can access tables and execute RPC functions.
 
-## ADR-007: Zero Auto-Send Invariant
-- **Decision:** The system strictly prohibits automated email sending. Even when a user sets an automation rule to `auto` trust level, the rule may only label, categorize, or create tasks. Outgoing messages must always be approved by the user via web app or Telegram.
-- **Rationale:** Prevents unintended communications, hallucinated promises, and unauthorized outgoing emails.
+## ADR-007: AI Reply Approval Invariant (Option A)
+- **Decision:** AI-generated reply drafts **never auto-send** — every AI reply draft requires explicit human approval via the web dashboard or Telegram before dispatch. Even when a user sets an automation rule to `auto` trust level, the rule may only label, categorize, or create tasks. Two explicitly user-initiated paths send automatically without a second approval step: (1) user-scheduled emails (`/schedule`), and (2) one-click `mailto:` unsubscribe requests (`/unsubscribe`). All send paths record a PII-free `draft_sent` or `email_sent` audit row.
+- **Rationale:** Prevents unintended AI communications, hallucinated promises, and unauthorized outgoing replies while preserving explicit user-requested scheduled sends and unsubscribes.
 
 ## ADR-008: High-Performance List Projections
 - **Decision:** API list endpoints (e.g. `GET /api/v1/emails`) return `EmailListItem` schemas that deliberately omit `body_clean`. Full body text is only returned on individual item detail lookups.

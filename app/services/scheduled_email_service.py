@@ -14,6 +14,7 @@ from app.core.vault import TokenVault, get_token_vault
 from app.db.client import get_supabase
 from app.db.repos.telegram_repo import TelegramRepo
 from app.db.repos.user_repo import UserRepo
+from app.services.audit_service import record_audit_safe
 from app.services.auth_service import AuthService
 from app.services.gmail_client import GmailClient
 from app.services.groq_service import GroqService
@@ -401,6 +402,14 @@ class ScheduledEmailService:
                     .update({"status": "sent", "sent_gmail_msg_id": gmail_msg_id})
                     .eq("id", sched_id)
                     .execute()
+                )
+                await record_audit_safe(
+                    client=self.client,
+                    action="email_sent",
+                    entity="scheduled_email",
+                    entity_id=sched_id,
+                    user_id=user_id,
+                    meta={"channel": "scheduled"},
                 )
                 sent_count += 1
 

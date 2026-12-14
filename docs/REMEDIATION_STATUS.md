@@ -25,8 +25,8 @@ Tracks every issue ID from `PRODUCTION_REMEDIATION_PLAN.md` across Phase 1, Phas
 | B-Fix8 | Deterministic installs / lockfile check | done | `fix/wp8-9-supply-chain-ssrf` | `tests/test_wp8_9_supply_chain_ssrf.py` |
 | LOW-18 | Dependabot PRs | needs-owner | — | Requires GitHub PR merge access |
 | B-Fix4 | SSRF audit of all outbound fetches | done | `fix/wp8-9-supply-chain-ssrf` | `tests/test_wp8_9_supply_chain_ssrf.py` |
-| MEDIUM-4 | Initial sync never paginates (50-email cap) | pending | — | — |
-| MEDIUM-6 | "Never auto-sends" claim is false | pending | — | — |
+| MEDIUM-4 | Initial sync never paginates (50-email cap) | done | `fix/wp10-11-sync-pagination-invariant` | `tests/test_wp10_11_sync_and_invariant.py` |
+| MEDIUM-6 | "Never auto-sends" claim is false | done | `fix/wp10-11-sync-pagination-invariant` | `tests/test_wp10_11_sync_and_invariant.py` |
 | MEDIUM-7 | RLS bypassed by service key; isolation is convention only | pending | — | — |
 | LOW-12 | Blind indexes break on key rotation | pending | — | — |
 | LOW-13 | Decryption fails open on malformed input | pending | — | — |
