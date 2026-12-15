@@ -16,7 +16,7 @@ from app.models.telegram_card import (
     decode_uuid_b62,
     encode_uuid_b62,
 )
-from app.services.card_renderer import ITEMS_PER_PAGE, paginate_items, render_card
+from app.services.card_renderer import render_card
 from app.services.card_sanitizer import clip_text, sanitize_llm_text
 from app.services.response_engine import (
     build_answer_card,
@@ -128,30 +128,23 @@ def test_render_all_nine_card_types_and_escape_html() -> None:
                         assert len(btn["callback_data"].encode("utf-8")) <= 64
 
 
-def test_pagination_splits_five_items_per_page_with_prev_next() -> None:
+def test_summary_card_shows_all_items_without_pagination_or_emojis() -> None:
     items = [
         CardItem(id=f"item{i}", sender=f"S{i}", subject=f"Sub{i}", snippet=f"Body{i}")
         for i in range(12)
     ]
-    sliced, page, total = paginate_items(items, page=2, per_page=ITEMS_PER_PAGE)
-    assert page == 2
-    assert total == 3
-    assert len(sliced) == 5
-    assert sliced[0].id == "item5"
-
     card = build_summary_card(
         title="Urgent Emails",
         items=items,
-        page=2,
         list_kind="urgent",
         show_actions=False,
     )
     text, markup = render_card(card)
-    assert "(2/3)" in text
-    assert markup is not None
-    nav_row = markup["inline_keyboard"][-1]
-    assert nav_row[0]["callback_data"] == "page:urgent:1"
-    assert nav_row[1]["callback_data"] == "page:urgent:3"
+    assert "12. <b>S11</b>" in text
+    assert "(1/" not in text
+    assert markup is None
+    for forbidden in ("🔴", "🟡", "🟢", "◀", "▶", "🔔", "📩", "🚨", "📋", "✅", "⚠️"):
+        assert forbidden not in text
 
 
 def test_pre_render_truncation_never_splits_html_entities() -> None:
@@ -233,22 +226,23 @@ async def test_telegram_service_pagination_and_reminder_card() -> None:
         telegram_client=tg_client,
     )
 
-    # 1. Reminder card (🔔 theme + Snooze & Open buttons)
+    # 1. Reminder card (◷ monochrome icon + Snooze & Open buttons, no emojis)
     await svc.send_reminder_for_email(chat_id, emails[0], summary_text="Follow up now.")
     rem_kwargs = tg_client.send_message.call_args.kwargs
-    assert "🔔" in rem_kwargs["text"]
+    assert "◷" in rem_kwargs["text"]
+    assert "🔔" not in rem_kwargs["text"]
     btns = rem_kwargs["reply_markup"]["inline_keyboard"][0]
     assert [b["text"] for b in btns] == ["Snooze", "Open"]
 
-    # 2. Pagination callback edits the same message
+    # 2. Inline callback action answers callback_query and edits message
     await svc._handle_callback_query(
         {
             "id": "cb1",
-            "data": "page:urgent:2",
+            "data": f"open_inbox:{encode_uuid_b62(user_id)}",
             "message": {"chat": {"id": chat_id}, "message_id": 99},
         }
     )
     edit_kwargs = tg_client.edit_message_text.call_args.kwargs
     assert edit_kwargs["message_id"] == 99
-    assert "(2/2)" in edit_kwargs["text"]
+    assert "7. <b>Sender 6</b>" in edit_kwargs["text"]
     tg_client.answer_callback_query.assert_awaited()

@@ -218,12 +218,14 @@ class TelegramService:
         """Render a TelegramCard and send or edit the Telegram message."""
         text, reply_markup = render_card(card)
         if message_id is not None:
-            return await self.telegram_client.edit_message_text(
+            edited = await self.telegram_client.edit_message_text(
                 chat_id=chat_id,
                 message_id=message_id,
                 text=text,
-                reply_markup=reply_markup,
+                reply_markup=reply_markup or {"inline_keyboard": []},
             )
+            if edited is not None:
+                return edited
         return await self.telegram_client.send_message(
             chat_id=chat_id,
             text=text,
@@ -375,6 +377,8 @@ class TelegramService:
             return
 
         if token.startswith("deleteaccount:"):
+            if callback_id:
+                await self.telegram_client.answer_callback_query(callback_id)
             link = await self.telegram_repo.get_link_by_chat_id(chat_id)
             if not link:
                 await self.telegram_client.send_message(
@@ -414,6 +418,8 @@ class TelegramService:
             or token.startswith("sched_preview:")
             or token.startswith("sched_edit:")
         ):
+            if callback_id:
+                await self.telegram_client.answer_callback_query(callback_id)
             link = await self.telegram_repo.get_link_by_chat_id(chat_id)
             if not link:
                 await self.telegram_client.send_message(
@@ -592,6 +598,8 @@ class TelegramService:
         action = consumed.action
 
         try:
+            if callback_id:
+                await self.telegram_client.answer_callback_query(callback_id)
             if action == "approve":
                 await self.approval_service.approve_and_send(draft_id, user_id)
                 if message_id:
@@ -1200,9 +1208,9 @@ class TelegramService:
                 user_name = user.name if user and user.name else "there"
                 has_key = bool(user and user.prefs and user.prefs.get("groq_api_key_encrypted"))
                 key_line = (
-                    "• ▸ /setkey — Set personal Groq API key\n"
+                    "• /setkey — Set personal Groq API key\n"
                     if not has_key
-                    else "• ▸ /mykey — View Groq API key status\n"
+                    else "• /mykey — View Groq API key status\n"
                 )
                 await self.telegram_client.send_message(
                     chat_id=chat_id,

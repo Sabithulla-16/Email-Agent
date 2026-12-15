@@ -17,7 +17,7 @@ from app.models.telegram_card import (
     TelegramCard,
     encode_uuid_b62,
 )
-from app.services.card_renderer import ITEMS_PER_PAGE, make_button, paginate_items
+from app.services.card_renderer import make_button
 from app.services.card_sanitizer import clip_text, sanitize_llm_text
 
 logger = structlog.get_logger("app.services.response_engine")
@@ -245,15 +245,12 @@ def build_summary_card(
     show_actions: bool = True,
     extra_buttons: list[list[CardButton]] | None = None,
 ) -> TelegramCard:
-    """Build a paginated summary card (5 items/page) for digests and inbox lists."""
+    """Build a summary card showing all items for digests and inbox lists."""
     all_items = items or []
-    sliced, clamped_page, total_pages = paginate_items(
-        all_items, page=page, per_page=ITEMS_PER_PAGE
-    )
 
     rows: list[list[CardButton]] = []
     if extra_buttons:
-        rows.extend(extra_buttons[:2])
+        rows.extend(extra_buttons[:3])
     elif show_actions:
         rows.append(
             [
@@ -268,11 +265,11 @@ def build_summary_card(
         title=clip_text(title, 60),
         summary=clip_text(summary, 280),
         fields=(fields or [])[:6],
-        items=sliced,
-        page=clamped_page,
-        total_pages=total_pages,
+        items=all_items,
+        page=max(1, page),
+        total_pages=1,
         list_kind=list_kind[:24],
-        buttons=rows[:2] if total_pages > 1 and list_kind else rows[:3],
+        buttons=rows[:3],
     )
 
 

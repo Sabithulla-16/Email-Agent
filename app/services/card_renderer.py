@@ -12,37 +12,28 @@ ITEMS_PER_PAGE = 5
 _SAFE_HTML_BUDGET = MAX_MESSAGE_LENGTH - 120  # Reserve margin for HTML entities/tags
 
 _TYPE_ICON: dict[CardType, str] = {
-    "new_email": "📩",
-    "urgent": "🚨",
-    "summary": "📋",
-    "draft_reply": "✍️",
-    "confirmation": "✅",
-    "error": "⚠️",
-    "info": "ℹ️",
-    "answer": "💬",
-    "reminder": "🔔",
+    "new_email": "▸",
+    "urgent": "!",
+    "summary": "◈",
+    "draft_reply": "✎",
+    "confirmation": "✓",
+    "error": "!",
+    "info": "▪",
+    "answer": "◈",
+    "reminder": "◷",
 }
 
 _PRIORITY_BADGE: dict[CardPriority, str] = {
-    "high": "🔴 High",
-    "medium": "🟡 Medium",
-    "low": "🟢 Low",
+    "high": "High",
+    "medium": "Medium",
+    "low": "Low",
 }
 
 
-def _priority_dot(priority: CardPriority) -> str:
-    if priority == "high":
-        return "🔴"
-    if priority == "low":
-        return "🟢"
-    return "🟡"
-
-
 def _format_item_html(idx: int, item: CardItem) -> str:
-    dot = _priority_dot(item.priority)
     sender = escape_html(clip_text(item.sender, 60)) if item.sender else "Unknown"
     subject = escape_html(clip_text(item.subject, 90)) if item.subject else "(No subject)"
-    lines = [f"{idx}. {dot} <b>{sender}</b> — {subject}"]
+    lines = [f"{idx}. <b>{sender}</b> — {subject}"]
     if item.snippet:
         lines.append(f"   <i>{escape_html(clip_text(item.snippet, 120))}</i>")
     if item.meta:
@@ -67,26 +58,6 @@ def _build_inline_keyboard(card: TelegramCard) -> dict[str, Any] | None:
         if tg_row:
             rows.append(tg_row)
 
-    # Append pagination row if total_pages > 1 and there is room (<= 3 rows)
-    if card.total_pages > 1 and card.list_kind and len(rows) < 3:
-        nav_row: list[dict[str, Any]] = []
-        if card.page > 1:
-            nav_row.append(
-                {
-                    "text": "◀ Prev",
-                    "callback_data": f"page:{card.list_kind}:{card.page - 1}"[:64],
-                }
-            )
-        if card.page < card.total_pages:
-            nav_row.append(
-                {
-                    "text": "Next ▶",
-                    "callback_data": f"page:{card.list_kind}:{card.page + 1}"[:64],
-                }
-            )
-        if nav_row:
-            rows.append(nav_row)
-
     return {"inline_keyboard": rows} if rows else None
 
 
@@ -96,10 +67,9 @@ def render_card(card: TelegramCard) -> tuple[str, dict[str, Any] | None]:
     All plain-text fields are clipped to character budgets *before* HTML escaping
     so tags and entities (e.g. &amp;) can never be split across a truncation boundary.
     """
-    icon = _TYPE_ICON.get(card.type, "ℹ️")
+    icon = _TYPE_ICON.get(card.type, "▪")
     title = escape_html(clip_text(card.title, 60))
-    page_suffix = f" ({card.page}/{card.total_pages})" if card.total_pages > 1 else ""
-    parts: list[str] = [f"{icon} <b>{title}{escape_html(page_suffix)}</b>"]
+    parts: list[str] = [f"{icon} <b>{title}</b>"]
 
     if card.type in ("urgent", "new_email", "reminder") and card.priority == "high":
         parts.append(f"<i>Priority: {_PRIORITY_BADGE[card.priority]}</i>")
@@ -133,14 +103,13 @@ def render_card(card: TelegramCard) -> tuple[str, dict[str, Any] | None]:
         safe_draft = escape_html(clip_text(card.draft, draft_budget))
         parts.append(f"<blockquote>{safe_draft}</blockquote>")
 
-    # Render items, dropping whole trailing items if HTML exceeds Telegram's 4096 limit
+    # Render all items, dropping whole trailing items only if HTML exceeds Telegram's 4096 limit
     if card.items:
         base_len = sum(len(p) + 2 for p in parts)
-        start_num = (card.page - 1) * ITEMS_PER_PAGE + 1
         item_blocks: list[str] = []
         omitted = 0
         for offset, item in enumerate(card.items):
-            block = _format_item_html(start_num + offset, item)
+            block = _format_item_html(offset + 1, item)
             if base_len + sum(len(b) + 2 for b in item_blocks) + len(block) > _SAFE_HTML_BUDGET:
                 omitted = len(card.items) - offset
                 break
