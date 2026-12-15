@@ -460,8 +460,9 @@ _HOME_CSS = """
       font-size: 0.8125rem;
       color: var(--on-surface-variant);
       margin-bottom: 0.75rem;
+      min-width: 0;
     }
-    .chip-row { display: flex; align-items: center; gap: 0.5rem; }
+    .chip-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
     .chip-pri {
       padding: 0.375rem 0.875rem;
       border-radius: var(--radius-md);
@@ -565,13 +566,12 @@ _HOME_CSS = """
       border-radius: var(--radius-md);
       padding: 1rem;
     }
-    .skel-bar {
-      height: 10px;
-      border-radius: 4px;
-      background: rgba(194, 198, 215, 0.55);
-      margin-top: 0.6rem;
+    .tg-summary-preview {
+      margin-top: 0.65rem;
+      font-size: 0.8125rem;
+      line-height: 1.5;
+      color: var(--on-surface-variant);
     }
-    .skel-bar.short { width: 52%; opacity: 0.75; }
     .mini-row {
       display: flex;
       align-items: center;
@@ -717,8 +717,17 @@ _HOME_CSS = """
     }
     @media (max-width: 640px) {
       .features-grid, .trust-grid, .sec-grid { grid-template-columns: 1fr; }
-      .hero { padding: 3.5rem 1.25rem 4rem; }
-      .section { padding: 4rem 1.25rem; }
+      .hero { padding: 3rem 1rem 3.5rem; }
+      .section { padding: 3.5rem 1rem; }
+      .container { padding: 0 1rem; }
+      .nav-bar { padding: 0.65rem 1rem; }
+      .sync-line { display: none; }
+      .feature-card, .step-card, .inbox-card, .tg-card { padding: 1.25rem; }
+      .tg-win-head { padding: 0.875rem 1rem; flex-wrap: wrap; gap: 0.5rem; }
+      .tg-win-body { padding: 0.875rem; }
+      .tg-msg-card { padding: 1rem; }
+      .inbox-head, .email-row, .tg-card-head { flex-wrap: wrap; gap: 0.35rem; }
+      .footer-inner { padding: 2.25rem 1.25rem; }
     }
 """
 
@@ -1004,6 +1013,13 @@ _LEGAL_CSS = """
       .terms-illus { display: none; }
       .legal-article-card { padding: 1.75rem; }
     }
+    @media (max-width: 640px) {
+      .legal-hero, .terms-hero-wrap, .legal-main { padding-left: 1rem; padding-right: 1rem; }
+      .legal-article-card, .terms-hero-card { padding: 1.25rem; }
+      .glass-summary { padding: 1.15rem; }
+      .glass-summary-foot { flex-wrap: wrap; gap: 0.5rem; }
+      .legal-section { overflow-wrap: anywhere; }
+    }
 """
 
 
@@ -1265,12 +1281,15 @@ __HEADER__
               <p>Understand long email conversations without reading every message.</p>
             </div>
             <div class="mini-ui">
-              <div style="display:flex;align-items:center;justify-content:space-between;">
+              <div style="display:flex;align-items:center;justify-content:space-between;
+                          gap:0.5rem;flex-wrap:wrap;">
                 <span class="pill pill-sec">Thread Digest</span>
                 <span class="meta-sub">12 messages condensed</span>
               </div>
-              <div class="skel-bar"></div>
-              <div class="skel-bar short"></div>
+              <p class="tg-summary-preview">
+                <strong style="color:var(--on-surface);">Decision:</strong>
+                API freeze confirmed for Thursday at 5 PM; legal sign-off pending.
+              </p>
             </div>
           </div>
 
