@@ -21,10 +21,13 @@ from app.models.db import (
     NotificationPrefsRow,
     UserRow,
 )
+from app.models.telegram_card import CardButton, CardField, TelegramCard
 from app.services.approval_service import resolve_reply_recipient
+from app.services.card_renderer import make_button, render_card
+from app.services.card_sanitizer import clip_text
 from app.services.extra_extractors import ExtraExtractorsService
 from app.services.smart_actions import SmartActionsService
-from app.services.telegram_client import TelegramClient, escape_html
+from app.services.telegram_client import TelegramClient
 
 logger = structlog.get_logger("app.services.notification")
 
@@ -192,105 +195,95 @@ class NotificationService:
 
         to_addr, reply_to_mismatch, ignored_reply_to = resolve_reply_recipient(email)
         approve_label = f"✓ Approve & Send to {to_addr}"
-        if len(approve_label) > 48:
-            approve_label = f"✓ Send to {to_addr}"[:48]
+        if len(approve_label) > 24:
+            # Keep recipient visible in the card field while fitting 24-char button limit
+            approve_label = f"✓ Send {to_addr}"[:24]
 
-        # Build inline keyboard
-        inline_rows = [
-            [
-                {"text": approve_label, "callback_data": t_approve},
-                {"text": "✎ Revise", "callback_data": t_revise},
-                {"text": "✕ Reject", "callback_data": t_reject},
-            ],
-            [
-                {"text": "▪ Shorter", "callback_data": t_shorter},
-                {"text": "▪ Formal", "callback_data": t_formal},
-                {"text": "▪ Friendly", "callback_data": t_friendly},
-                {"text": "▪ Direct", "callback_data": t_firm},
-            ],
-        ]
-
-        # Smart Actions: check for meeting request
-        smart_svc = SmartActionsService()
-        meeting_info = smart_svc.extract_meeting_details(email)
-        if meeting_info and meeting_info.get("calendar_url"):
-            inline_rows.append(
-                [
-                    {
-                        "text": "◷ Add to Google Calendar",
-                        "url": meeting_info["calendar_url"],
-                    }
-                ]
-            )
-
-        frontend_url = self.settings.FRONTEND_BASE_URL.rstrip("/")
-        if frontend_url and not ("localhost" in frontend_url or "127.0.0.1" in frontend_url):
-            inline_rows.append(
-                [
-                    {
-                        "text": "⟡ View in Web App",
-                        "url": f"{frontend_url}/drafts/{draft.id}",
-                    }
-                ]
-            )
-
-        keyboard = {"inline_keyboard": inline_rows}
-
-        # Extra Extractors: check for bills or phishing
+        # Build structured fields (bill, security alert, reply-to mismatch, notes/summary)
         extra_svc = ExtraExtractorsService()
-        extra_badges = []
+        fields: list[CardField] = [
+            CardField(label="To", value=clip_text(to_addr, 200)),
+        ]
         bill = extra_svc.extract_bill(email)
         if bill:
-            extra_badges.append(
-                f"▸ <b>Bill:</b> {bill['currency']} {bill['amount']:.2f} (Due: {bill['due_date']})"
+            fields.append(
+                CardField(
+                    label="Bill",
+                    value=f"{bill['currency']} {bill['amount']:.2f} (Due: {bill['due_date']})",
+                )
             )
         phishing = extra_svc.scan_phishing_indicators(email)
         if phishing:
-            extra_badges.append(
-                "! <b>Security Alert:</b> Suspicious links / phishing indicators detected!"
+            fields.append(
+                CardField(
+                    label="Security Alert",
+                    value="Suspicious links / phishing indicators detected!",
+                )
             )
         if reply_to_mismatch and ignored_reply_to:
-            extra_badges.append(
-                f"! <b>Reply-To Mismatch:</b> Ignored off-domain Reply-To "
-                f"<code>{escape_html(ignored_reply_to)}</code>; sending to "
-                f"<code>{escape_html(to_addr)}</code>."
+            fields.append(
+                CardField(
+                    label="Reply-To Mismatch",
+                    value=f"Ignored off-domain {ignored_reply_to}; sending to {to_addr}.",
+                )
             )
 
-        badges_text = ("\n" + "\n".join(extra_badges) + "\n") if extra_badges else ""
-
-        # Build message body
         is_composed = "COMPOSED" in (email.labels or [])
-        header_title = (
-            "✎ <b>Composed Draft Ready for Approval</b>"
+        summary_text = (
+            email.body_clean[:200]
             if is_composed
-            else "◈ <b>New Draft Ready for Approval</b>"
+            else (analysis.summary if analysis else (email.snippet or ""))
         )
-        address_line = (
-            f"<b>To:</b> {escape_html(to_addr)}\n"
-            if is_composed
-            else f"<b>From:</b> {escape_html(email.sender)}\n<b>To:</b> {escape_html(to_addr)}\n"
+        priority_val: Any = (
+            analysis.priority.value
+            if analysis and hasattr(analysis.priority, "value")
+            else (str(analysis.priority) if analysis else "medium")
         )
-        version_label = (
-            f"<b>Proposed Email (v{version.version}):</b>\n"
-            if is_composed
-            else f"<b>Proposed Reply (v{version.version}):</b>\n"
-        )
-        summary_text = analysis.summary if analysis else (email.snippet or "")
-        summary_line = (
-            f"<b>Notes:</b> {escape_html(email.body_clean[:150])}\n"
-            if is_composed
-            else f"<b>Summary:</b> {escape_html(summary_text)}\n"
-        )
+        if priority_val not in ("high", "medium", "low"):
+            priority_val = "medium"
 
-        msg_text = (
-            f"{header_title}\n\n"
-            f"{address_line}"
-            f"<b>Subject:</b> {escape_html(email.subject)}\n"
-            f"{summary_line}"
-            f"{badges_text}\n"
-            f"{version_label}"
-            f"<blockquote>{escape_html(version.body)}</blockquote>"
+        button_rows: list[list[CardButton]] = [
+            [
+                make_button(approve_label, callback=t_approve, style="success"),
+                make_button("✎ Revise", callback=t_revise, style="primary"),
+            ],
+            [
+                make_button("Regenerate", callback=t_shorter, style="primary"),
+                make_button("✕ Reject", callback=t_reject, style="danger"),
+            ],
+        ]
+        url_row: list[CardButton] = []
+        meeting_info = SmartActionsService().extract_meeting_details(email)
+        if meeting_info and meeting_info.get("calendar_url"):
+            url_row.append(
+                make_button("◷ Calendar", url=meeting_info["calendar_url"], style="primary")
+            )
+        frontend_url = self.settings.FRONTEND_BASE_URL.rstrip("/")
+        if frontend_url and not ("localhost" in frontend_url or "127.0.0.1" in frontend_url):
+            url_row.append(
+                make_button(
+                    "⟡ Web App", url=f"{frontend_url}/drafts/{draft.id}", style="primary"
+                )
+            )
+        if url_row:
+            button_rows.append(url_row[:2])
+
+        card = TelegramCard(
+            type="draft_reply",
+            priority=priority_val,
+            title=(
+                f"Composed Draft (v{version.version})"
+                if is_composed
+                else f"New Draft Ready (v{version.version})"
+            ),
+            sender="" if is_composed else clip_text(email.sender, 160),
+            subject=clip_text(email.subject, 200),
+            summary=clip_text(summary_text, 280),
+            fields=fields[:6],
+            draft=clip_text(version.body, 1800),
+            buttons=button_rows[:3],
         )
+        msg_text, keyboard = render_card(card)
 
         sent_msg = await self.telegram_client.send_message(
             chat_id=chat_id,

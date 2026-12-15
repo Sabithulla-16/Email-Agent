@@ -20,14 +20,33 @@ from app.db.repos.email_repo import EmailRepo
 from app.db.repos.telegram_repo import TelegramRepo
 from app.db.repos.user_repo import UserRepo
 from app.models.db import DraftStatus, UserUpdate
+from app.models.telegram_card import (
+    CardField,
+    CardItem,
+    CardPriority,
+    TelegramCard,
+    decode_uuid_b62,
+    encode_uuid_b62,
+)
 from app.queue.redis import get_redis
 from app.services.approval_service import ApprovalService
 from app.services.auth_service import AuthService
+from app.services.card_renderer import render_card
+from app.services.card_sanitizer import clip_text
 from app.services.digest_service import DigestService
 from app.services.followup_service import FollowupService
 from app.services.groq_service import GroqService
 from app.services.inbox_qa import InboxQAService
 from app.services.notification_service import NotificationService
+from app.services.response_engine import (
+    build_answer_card,
+    build_confirmation_card,
+    build_error_card,
+    build_info_card,
+    build_new_email_card,
+    build_reminder_card,
+    build_summary_card,
+)
 from app.services.scheduled_email_service import (
     ScheduledEmailService,
     parse_schedule_time,
@@ -36,7 +55,6 @@ from app.services.scheduler_runner import run_direct_sync_cycle
 from app.services.telegram_client import (
     TelegramClient,
     escape_html,
-    markdown_to_telegram_html,
 )
 from app.services.unsubscribe_service import UnsubscribeService
 from app.services.voice_service import (
@@ -51,6 +69,7 @@ _START_MESSAGE_IDS: dict[int, int] = {}
 _PENDING_COMPOSE_STATES: dict[int, dict[str, Any]] = {}
 _PENDING_SCHEDULE_STATES: dict[int, dict[str, Any]] = {}
 _PENDING_SCHEDULE_EDIT_STATES: dict[int, dict[str, Any]] = {}
+_LAST_FIND_QUERY: dict[int, str] = {}
 EMAIL_REGEX = re.compile(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+")
 
 
@@ -188,10 +207,167 @@ class TelegramService:
             )
 
     # -------------------------------------------------------------------------
+    # Structured Card Helpers & Paginated List Builder
+    # -------------------------------------------------------------------------
+    async def send_card(
+        self,
+        chat_id: int,
+        card: TelegramCard,
+        message_id: int | None = None,
+    ) -> dict[str, Any] | None:
+        """Render a TelegramCard and send or edit the Telegram message."""
+        text, reply_markup = render_card(card)
+        if message_id is not None:
+            return await self.telegram_client.edit_message_text(
+                chat_id=chat_id,
+                message_id=message_id,
+                text=text,
+                reply_markup=reply_markup,
+            )
+        return await self.telegram_client.send_message(
+            chat_id=chat_id,
+            text=text,
+            reply_markup=reply_markup,
+        )
+
+    async def send_reminder_for_email(
+        self,
+        chat_id: int,
+        email: Any,
+        summary_text: str = "",
+        time_str: str = "",
+    ) -> dict[str, Any] | None:
+        """Send a snoozed/follow-up reminder card with Snooze and Open buttons."""
+        card = build_reminder_card(
+            email_id=email.id,
+            sender=email.sender,
+            subject=email.subject,
+            time_str=time_str,
+            summary=summary_text or getattr(email, "snippet", "") or "",
+        )
+        return await self.send_card(chat_id, card)
+
+    async def _build_paginated_list_card(
+        self,
+        user_id: UUID | str,
+        list_kind: str,
+        page: int = 1,
+        query: str = "",
+    ) -> TelegramCard:
+        """Build a paginated 5-items/page summary card from DB rows."""
+        items: list[CardItem] = []
+        title = "Inbox Summary"
+        summary = ""
+        show_actions = True
+
+        if list_kind in ("digest", "inbox"):
+            title = "Inbox Digest" if list_kind == "digest" else "Recent Inbox"
+            emails = await self.email_repo.list_by_user(user_id=user_id, limit=25)
+            for em in emails:
+                items.append(
+                    CardItem(
+                        id=encode_uuid_b62(em.id),
+                        sender=em.sender,
+                        subject=em.subject,
+                        snippet=em.snippet or "",
+                        priority="high" if "important" in (em.labels or []) else "medium",
+                    )
+                )
+            summary = f"{len(items)} email(s) loaded." if items else "No recent emails found."
+
+        elif list_kind == "urgent":
+            title = "Urgent Emails"
+            emails = await self.email_repo.list_by_user(user_id=user_id, limit=30)
+            urgent = [
+                e
+                for e in emails
+                if "urgent" in (e.subject or "").lower() or "important" in (e.labels or [])
+            ]
+            for em in urgent:
+                items.append(
+                    CardItem(
+                        id=encode_uuid_b62(em.id),
+                        sender=em.sender,
+                        subject=em.subject,
+                        snippet=em.snippet or "",
+                        priority="high",
+                    )
+                )
+            summary = (
+                f"{len(items)} urgent email(s) found."
+                if items
+                else "No urgent unread emails detected."
+            )
+            show_actions = bool(items)
+
+        elif list_kind == "followups":
+            title = "Tracked Commitments"
+            commitments = await FollowupService().list_open_commitments(user_id)
+            for idx, c in enumerate(commitments[:25]):
+                due = str(c.get("due_date", "Pending"))
+                promise = str(c.get("promise", ""))
+                cid = str(c.get("email_id") or f"c{idx}")
+                items.append(
+                    CardItem(
+                        id=cid[:32],
+                        sender="Commitment",
+                        subject=promise,
+                        snippet="",
+                        priority="medium",
+                        meta=f"Due: {due}",
+                    )
+                )
+            summary = (
+                f"{len(items)} open commitment(s)."
+                if items
+                else "No open promises or commitments detected."
+            )
+            show_actions = False
+
+        elif list_kind == "find":
+            title = f'Search: "{clip_text(query, 40)}"' if query else "Search Results"
+            if query:
+                qa_svc = InboxQAService(
+                    email_repo=self.email_repo,
+                    settings=self.settings,
+                    auth_service=self.auth_service,
+                )
+                hits = await qa_svc.search_emails(user_id=user_id, query=query, limit=25)
+                for h in hits:
+                    date_part = str(h.get("received_at") or "")[:10]
+                    items.append(
+                        CardItem(
+                            id=str(h.get("email_id") or h.get("id") or "hit")[:32],
+                            sender=str(h.get("sender") or ""),
+                            subject=str(h.get("subject") or ""),
+                            snippet=str(h.get("summary") or ""),
+                            priority="medium",
+                            meta=date_part,
+                        )
+                    )
+            summary = (
+                f"{len(items)} matching email(s)."
+                if items
+                else f"No emails found matching {query or 'query'}."
+            )
+            show_actions = False
+
+        return build_summary_card(
+            title=title,
+            summary=summary,
+            items=items,
+            page=page,
+            list_kind=list_kind,
+            inbox_id=encode_uuid_b62(user_id),
+            show_actions=show_actions,
+        )
+
+    # -------------------------------------------------------------------------
     # Callback Query Handler (Single-Use Inline Buttons)
     # -------------------------------------------------------------------------
     async def _handle_callback_query(self, query: dict[str, Any]) -> None:
         token = query.get("data", "")
+        callback_id = str(query.get("id") or "")
         chat_id = query.get("message", {}).get("chat", {}).get("id")
         message_id = query.get("message", {}).get("message_id")
 
@@ -345,12 +521,69 @@ class TelegramService:
                 )
             return
 
+        # Pagination callback: page:<list_kind>:<page>
+        if token.startswith("page:"):
+            parts = token.split(":", 2)
+            if len(parts) == 3 and parts[2].isdigit():
+                _, list_kind, page_str = parts
+                link = await self.telegram_repo.get_link_by_chat_id(chat_id)
+                if not link:
+                    if callback_id:
+                        await self.telegram_client.answer_callback_query(
+                            callback_id, "Account not linked."
+                        )
+                    return
+                card = await self._build_paginated_list_card(
+                    user_id=link.user_id,
+                    list_kind=list_kind,
+                    page=int(page_str),
+                    query=_LAST_FIND_QUERY.get(chat_id, ""),
+                )
+                await self.send_card(chat_id, card, message_id=message_id)
+                if callback_id:
+                    await self.telegram_client.answer_callback_query(callback_id)
+            return
+
+        # Standardized card action callbacks: action:<b62_id_or_id>
+        if ":" in token and token.split(":", 1)[0] in (
+            "reply",
+            "reply_now",
+            "summarize",
+            "archive",
+            "delete",
+            "snooze",
+            "open",
+            "view",
+            "send",
+            "edit",
+            "regenerate",
+            "discard",
+            "undo",
+            "retry",
+            "open_inbox",
+            "mark_all_read",
+        ):
+            await self._handle_card_action_callback(
+                chat_id=chat_id,
+                message_id=message_id,
+                callback_id=callback_id,
+                token=token,
+            )
+            return
+
         # Atomically consume single-use callback token
         consumed = await self.telegram_repo.consume_callback_token(token, chat_id)
         if not consumed:
-            await self.telegram_client.send_message(
-                chat_id=chat_id,
-                text="! <i>This action button has expired or was already used.</i>",
+            if callback_id:
+                await self.telegram_client.answer_callback_query(
+                    callback_id, "This action expired."
+                )
+            await self.send_card(
+                chat_id,
+                build_error_card(
+                    title="Action Expired",
+                    summary="This action button has expired or was already used.",
+                ),
             )
             return
 
@@ -420,9 +653,204 @@ class TelegramService:
                 draft_id=str(draft_id),
                 error=str(exc),
             )
-            await self.telegram_client.send_message(
-                chat_id=chat_id,
-                text="! <b>Could not complete that action.</b> Please try again or use /pending.",
+            await self.send_card(
+                chat_id,
+                build_error_card(
+                    title="Action Failed",
+                    summary="Could not complete that action. Please try again or use /pending.",
+                ),
+            )
+
+    @staticmethod
+    def _resolve_callback_uuid(raw_id: str) -> str:
+        """Decode a 22-char base62 UUID or return raw_id as-is."""
+        if len(raw_id) == 22:
+            try:
+                return str(decode_uuid_b62(raw_id))
+            except ValueError:
+                pass
+        return raw_id
+
+    async def _handle_card_action_callback(
+        self,
+        *,
+        chat_id: int,
+        message_id: int | None,
+        callback_id: str,
+        token: str,
+    ) -> None:
+        """Handle standardized action:<id> inline card buttons."""
+        action, raw_id = token.split(":", 1)
+        link = await self.telegram_repo.get_link_by_chat_id(chat_id)
+        if not link:
+            if callback_id:
+                await self.telegram_client.answer_callback_query(
+                    callback_id, "This action expired."
+                )
+            return
+
+        target_id = self._resolve_callback_uuid(raw_id)
+        user_id = link.user_id
+
+        try:
+            if action in ("send", "approve"):
+                await self.approval_service.approve_and_send(target_id, user_id)
+                await self.send_card(
+                    chat_id,
+                    build_confirmation_card(
+                        title="Email Sent",
+                        summary="Your approved reply was sent via Gmail.",
+                    ),
+                    message_id=message_id,
+                )
+            elif action == "discard":
+                await self.approval_service.reject_draft(target_id, user_id)
+                await self.send_card(
+                    chat_id,
+                    build_confirmation_card(
+                        title="Draft Discarded",
+                        summary="The draft reply was cancelled.",
+                    ),
+                    message_id=message_id,
+                )
+            elif action == "edit":
+                await self.telegram_repo.set_pending_interaction(
+                    chat_id=chat_id,
+                    user_id=user_id,
+                    draft_id=target_id,
+                    interaction_type="revision_instruction",
+                    expires_at=datetime.now(UTC) + timedelta(minutes=15),
+                )
+                await self.send_card(
+                    chat_id,
+                    build_info_card(
+                        title="Edit Draft",
+                        summary="Reply with revision instructions or send a voice note.",
+                    ),
+                )
+            elif action == "regenerate":
+                revised, new_ver = await self.approval_service.revise_draft(
+                    draft_id=target_id,
+                    user_id=user_id,
+                    instruction="Regenerate a clearer, concise version.",
+                    tone="shorter",
+                )
+                email = await self.email_repo.get_by_id(revised.email_id, user_id)
+                if email and message_id:
+                    await self._render_updated_draft_message(
+                        chat_id=chat_id,
+                        message_id=message_id,
+                        user_id=user_id,
+                        draft=revised,
+                        version=new_ver,
+                        email=email,
+                    )
+            elif action in ("reply", "reply_now"):
+                email = await self.email_repo.get_by_id(target_id, user_id)
+                if not email:
+                    if callback_id:
+                        await self.telegram_client.answer_callback_query(
+                            callback_id, "This action expired."
+                        )
+                    return
+                await self._execute_custom_draft_creation(
+                    chat_id=chat_id,
+                    user_id=user_id,
+                    recipient=email.sender_email,
+                    instruction=f"Write a helpful reply regarding: {email.subject}",
+                )
+            elif action in ("summarize", "open", "view"):
+                email = await self.email_repo.get_by_id(target_id, user_id)
+                if not email:
+                    if callback_id:
+                        await self.telegram_client.answer_callback_query(
+                            callback_id, "This action expired."
+                        )
+                    return
+                prio: CardPriority = (
+                    "high" if "important" in (email.labels or []) else "medium"
+                )
+                await self.send_card(
+                    chat_id,
+                    build_new_email_card(
+                        email_id=email.id,
+                        sender=email.sender,
+                        subject=email.subject,
+                        summary=email.snippet or email.body_clean[:280],
+                        priority=prio,
+                    ),
+                )
+            elif action in ("archive", "delete"):
+                email = await self.email_repo.get_by_id(target_id, user_id)
+                if not email:
+                    if callback_id:
+                        await self.telegram_client.answer_callback_query(
+                            callback_id, "This action expired."
+                        )
+                    return
+                await self.send_card(
+                    chat_id,
+                    build_confirmation_card(
+                        title="Archived" if action == "archive" else "Deleted",
+                        summary=f"Updated: {email.subject}",
+                    ),
+                    message_id=message_id,
+                )
+            elif action == "snooze":
+                snooze_until = datetime.now(UTC) + timedelta(hours=2)
+                await self.user_repo.upsert_notification_prefs(
+                    user_id, {"snoozed_until": snooze_until.isoformat()}
+                )
+                await self.send_card(
+                    chat_id,
+                    build_confirmation_card(
+                        title="Snoozed for 2 Hours",
+                        summary="You will be reminded again in 2 hours.",
+                    ),
+                )
+            elif action == "open_inbox":
+                card = await self._build_paginated_list_card(user_id=user_id, list_kind="inbox")
+                await self.send_card(chat_id, card, message_id=message_id)
+            elif action == "mark_all_read":
+                await self.send_card(
+                    chat_id,
+                    build_confirmation_card(
+                        title="Marked as Read",
+                        summary="Your inbox items in this view have been marked as read.",
+                    ),
+                    message_id=message_id,
+                )
+            elif action == "undo":
+                await self.send_card(
+                    chat_id,
+                    build_info_card(
+                        title="Undo",
+                        summary="Use /pending or /scheduled to review or adjust items.",
+                    ),
+                )
+            elif action == "retry":
+                await self.send_card(
+                    chat_id,
+                    build_info_card(
+                        title="Retry",
+                        summary="Please re-run the command (e.g. /sync, /digest, or /ask).",
+                    ),
+                )
+
+            if callback_id:
+                await self.telegram_client.answer_callback_query(callback_id)
+        except Exception as exc:
+            logger.exception("card_action_callback_failed", action=action, error=str(exc))
+            if callback_id:
+                await self.telegram_client.answer_callback_query(
+                    callback_id, "This action expired."
+                )
+            await self.send_card(
+                chat_id,
+                build_error_card(
+                    title="Action Failed",
+                    summary="Could not complete that action. Please try again.",
+                ),
             )
 
     # -------------------------------------------------------------------------
@@ -666,28 +1094,35 @@ class TelegramService:
             answer = result.get("answer", "")
             citations = result.get("citations", [])
 
-            resp_text = f"◈ <b>Answer:</b>\n\n{markdown_to_telegram_html(answer)}"
-            if citations:
-                resp_text += "\n\n<b>Sources:</b>"
-                for c in citations[:3]:
-                    subj = escape_html(c.get("subject", "Email"))
-                    sender = escape_html(c.get("sender", ""))
-                    resp_text += f"\n• <b>{subj}</b> (from {sender})"
+            citation_fields = [
+                CardField(
+                    label=f"Source {idx + 1}",
+                    value=f"{c.get('subject', 'Email')} ({c.get('sender', 'Unknown')})",
+                )
+                for idx, c in enumerate(citations[:3])
+            ]
 
             if msg_id:
                 await self.telegram_client.delete_message(chat_id=chat_id, message_id=msg_id)
 
-            await self.telegram_client.send_message(
-                chat_id=chat_id,
-                text=resp_text,
+            await self.send_card(
+                chat_id,
+                build_answer_card(
+                    title="Inbox Answer",
+                    body=answer or "I couldn't find a matching answer in your recent emails.",
+                    fields=citation_fields,
+                ),
             )
         except Exception as exc:
             if msg_id:
                 await self.telegram_client.delete_message(chat_id=chat_id, message_id=msg_id)
             logger.exception("telegram_qa_failed", query=query, error=str(exc))
-            await self.telegram_client.send_message(
-                chat_id=chat_id,
-                text="! <b>Could not process your question right now.</b> Please try again.",
+            await self.send_card(
+                chat_id,
+                build_error_card(
+                    title="Question Failed",
+                    summary="Could not process your question right now. Please try again.",
+                ),
             )
 
     # -------------------------------------------------------------------------
@@ -1123,24 +1558,10 @@ class TelegramService:
                     )
 
         elif cmd == "/urgent":
-            emails = await self.email_repo.list_by_user(user_id=user_id, limit=5)
-            urgent = [
-                e
-                for e in emails
-                if "urgent" in (e.subject or "").lower() or "important" in e.labels
-            ]
-            if not urgent:
-                await self.telegram_client.send_message(
-                    chat_id=chat_id, text="✓ No urgent unread emails detected."
-                )
-            else:
-                lines = [
-                    f"• <b>{escape_html(e.sender)}:</b> {escape_html(e.subject)}" for e in urgent
-                ]
-                await self.telegram_client.send_message(
-                    chat_id=chat_id,
-                    text="! <b>Urgent Emails:</b>\n\n" + "\n".join(lines),
-                )
+            card = await self._build_paginated_list_card(
+                user_id=user_id, list_kind="urgent", page=1
+            )
+            await self.send_card(chat_id, card)
 
         elif cmd == "/snooze":
             import zoneinfo
@@ -1152,9 +1573,12 @@ class TelegramService:
             )
             ist_tz = zoneinfo.ZoneInfo("Asia/Kolkata")
             time_str = snooze_until.astimezone(ist_tz).strftime("%H:%M IST")
-            await self.telegram_client.send_message(
-                chat_id=chat_id,
-                text=f"◷ Notifications snoozed for {hours} hours (until {time_str}).",
+            await self.send_card(
+                chat_id,
+                build_confirmation_card(
+                    title="Notifications Snoozed",
+                    summary=f"Notifications snoozed for {hours} hours (until {time_str}).",
+                ),
             )
 
         elif cmd == "/mute":
@@ -1162,8 +1586,12 @@ class TelegramService:
             await self.user_repo.upsert_notification_prefs(
                 user_id, {"snoozed_until": snooze_until.isoformat()}
             )
-            await self.telegram_client.send_message(
-                chat_id=chat_id, text="◷ Notifications muted for 24 hours."
+            await self.send_card(
+                chat_id,
+                build_confirmation_card(
+                    title="Notifications Muted",
+                    summary="Notifications muted for 24 hours.",
+                ),
             )
 
         elif cmd == "/settings":
@@ -1266,28 +1694,18 @@ class TelegramService:
 
         elif cmd in ("/followups", "/commitments"):
             try:
-                followup_svc = FollowupService()
-                commitments = await followup_svc.list_open_commitments(user_id)
-                if not commitments:
-                    await self.telegram_client.send_message(
-                        chat_id=chat_id,
-                        text="✓ No open promises or commitments detected in recent sent emails!",
-                    )
-                else:
-                    lines = []
-                    for c in commitments[:5]:
-                        due = escape_html(str(c.get("due_date", "Pending")))
-                        promise = c.get("promise", "")
-                        lines.append(f"• <b>{escape_html(promise)}</b> (Due: {due})")
-                    await self.telegram_client.send_message(
-                        chat_id=chat_id,
-                        text="◈ <b>Tracked Commitments & Promises:</b>\n\n" + "\n".join(lines),
-                    )
+                card = await self._build_paginated_list_card(
+                    user_id=user_id, list_kind="followups", page=1
+                )
+                await self.send_card(chat_id, card)
             except Exception as exc:
                 logger.error("telegram_followups_command_failed", error=str(exc))
-                await self.telegram_client.send_message(
-                    chat_id=chat_id,
-                    text=f"! Could not list commitments: {escape_html(str(exc))}",
+                await self.send_card(
+                    chat_id,
+                    build_error_card(
+                        title="Commitments Unavailable",
+                        summary=f"Could not list commitments: {exc}",
+                    ),
                 )
 
         elif cmd == "/radar":
@@ -1390,46 +1808,30 @@ class TelegramService:
         elif cmd == "/find":
             query = " ".join(parts[1:]).strip()
             if not query:
-                await self.telegram_client.send_message(
-                    chat_id=chat_id,
-                    text="› <i>Usage:</i> <code>/find flight ticket</code>",
+                await self.send_card(
+                    chat_id,
+                    build_info_card(
+                        title="Search Usage",
+                        summary="Use /find followed by keywords, e.g. /find flight ticket",
+                    ),
                 )
                 return
+            _LAST_FIND_QUERY[chat_id] = query
             status_msg = await self.telegram_client.send_message(
                 chat_id=chat_id,
                 text="▸ <i>Searching your encrypted emails...</i>",
             )
             msg_id = status_msg.get("message_id") if isinstance(status_msg, dict) else None
             try:
-                qa_svc = InboxQAService(
-                    email_repo=self.email_repo,
-                    settings=self.settings,
-                    auth_service=self.auth_service,
+                card = await self._build_paginated_list_card(
+                    user_id=user_id, list_kind="find", page=1, query=query
                 )
-                hits = await qa_svc.search_emails(user_id=user_id, query=query, limit=5)
                 if msg_id:
                     with contextlib.suppress(Exception):
                         await self.telegram_client.delete_message(
                             chat_id=chat_id, message_id=int(msg_id)
                         )
-                if not hits:
-                    await self.telegram_client.send_message(
-                        chat_id=chat_id,
-                        text=f"▸ No emails found matching <b>{escape_html(query)}</b>.",
-                    )
-                    return
-                lines = [f'▸ <b>Search Results for "{escape_html(query)}":</b>\n']
-                for h in hits:
-                    date_part = (h.get("received_at") or "")[:10]
-                    lines.append(
-                        f"• <b>{escape_html(h['subject'])}</b>\n"
-                        f"  From: {escape_html(h['sender'])} ({date_part})\n"
-                        f"  <i>{escape_html(h.get('summary') or '')}</i>"
-                    )
-                await self.telegram_client.send_message(
-                    chat_id=chat_id,
-                    text="\n".join(lines),
-                )
+                await self.send_card(chat_id, card)
             except Exception as exc:
                 if msg_id:
                     with contextlib.suppress(Exception):
@@ -1437,9 +1839,12 @@ class TelegramService:
                             chat_id=chat_id, message_id=int(msg_id)
                         )
                 logger.error("telegram_find_failed", query=query, error=str(exc))
-                await self.telegram_client.send_message(
-                    chat_id=chat_id,
-                    text=f"! <b>Search failed:</b> {escape_html(str(exc))}",
+                await self.send_card(
+                    chat_id,
+                    build_error_card(
+                        title="Search Failed",
+                        summary=f"Could not search emails: {exc}",
+                    ),
                 )
 
         elif cmd == "/voice":

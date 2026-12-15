@@ -306,6 +306,26 @@ class TelegramClient:
 
         return await self._post_request("editMessageText", payload, chat_id=chat_id)
 
+    async def answer_callback_query(
+        self,
+        callback_query_id: str,
+        text: str | None = None,
+        show_alert: bool = False,
+    ) -> bool:
+        """Acknowledge a callback_query so Telegram removes the loading spinner."""
+        try:
+            payload: dict[str, Any] = {
+                "callback_query_id": callback_query_id,
+                "show_alert": show_alert,
+            }
+            if text:
+                payload["text"] = text[:200]
+            res = await self._post_request("answerCallbackQuery", payload)
+            return bool(res)
+        except Exception as exc:
+            logger.debug("telegram_answer_callback_failed", error=str(exc))
+            return False
+
     async def delete_message(self, chat_id: int, message_id: int) -> bool:
         """Delete a message from a chat."""
         try:

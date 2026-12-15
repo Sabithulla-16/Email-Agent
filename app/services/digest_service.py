@@ -16,8 +16,12 @@ from app.db.repos.email_repo import EmailRepo
 from app.db.repos.telegram_repo import TelegramRepo
 from app.db.repos.user_repo import UserRepo
 from app.models.db import DraftStatus, UserUpdate
+from app.models.telegram_card import CardField, CardItem, CardPriority, encode_uuid_b62
+from app.services.card_renderer import render_card
+from app.services.card_sanitizer import clip_text
 from app.services.followup_service import FollowupService
 from app.services.groq_service import GroqService
+from app.services.response_engine import build_summary_card
 from app.services.telegram_client import TelegramClient, escape_html
 from app.services.voice_service import (
     VoiceService,
@@ -210,6 +214,7 @@ class DigestService:
                 urgent_emails.append(em.subject)
 
             summary_text = ""
+            analysis = None
             # Check if email already has a saved analysis summary
             try:
                 analysis = await self.email_repo.get_analysis(em.id)
@@ -241,48 +246,42 @@ class DigestService:
                     # Safe fallback snippet without server crashing
                     summary_text = (em.snippet or em.subject)[:100]
 
+            raw_prio = getattr(analysis.priority, "value", None) if analysis else None
+            prio_val: CardPriority = (
+                raw_prio if raw_prio in ("high", "medium", "low") else "medium"
+            )
             email_summaries.append(
                 {
+                    "id": encode_uuid_b62(em.id),
                     "sender": em.sender,
                     "subject": em.subject,
                     "summary": summary_text,
+                    "priority": prio_val,
                 }
             )
 
-        # 3. Format clean HTML digest
-        digest_lines = [
-            f"{report_title}",
-            f"<i>For {escape_html(user.name or 'there')}</i>\n",
-            f"• <b>Emails in Window:</b> {total_emails}",
-            f"• <b>Drafts Ready for Approval:</b> {total_pending}\n",
+        # 3. Build structured summary TelegramCard with typed items + pagination
+        card_items = [
+            CardItem(
+                id=str(item["id"]),
+                sender=clip_text(str(item["sender"]), 120),
+                subject=clip_text(str(item["subject"]), 160),
+                snippet=clip_text(str(item["summary"]), 200),
+                priority=item["priority"],  # type: ignore[arg-type]
+            )
+            for item in email_summaries
         ]
 
+        card_fields: list[CardField] = [
+            CardField(label="Emails in Window", value=str(total_emails)),
+            CardField(label="Drafts Ready", value=str(total_pending)),
+        ]
         if urgent_emails:
-            digest_lines.append("▸ <b>High Priority Items:</b>")
-            for subj in urgent_emails[:3]:
-                digest_lines.append(f"• {escape_html(subj)}")
-            digest_lines.append("")
-
-        if email_summaries:
-            digest_lines.append("▸ <b>Emails Summary:</b>")
-            current_len = sum(len(line) + 1 for line in digest_lines)
-            for included, item in enumerate(email_summaries):
-                sender = escape_html(item["sender"])
-                subject = escape_html(item["subject"])
-                summ = escape_html(item["summary"])
-                entry = f"• <b>{sender}:</b> {subject}\n  └ <i>{summ}</i>"
-                if current_len + len(entry) > 3400:
-                    remaining = len(email_summaries) - included
-                    digest_lines.append(f"• <i>...and {remaining} more email(s)</i>")
-                    break
-                digest_lines.append(entry)
-                current_len += len(entry) + 1
-            digest_lines.append("")
-
-        if total_pending > 0:
-            digest_lines.append(
-                f"› <i>You have {total_pending} draft(s) awaiting review. "
-                "Use /pending to review and approve.</i>"
+            card_fields.append(
+                CardField(
+                    label="High Priority",
+                    value=clip_text("; ".join(urgent_emails[:3]), 200),
+                )
             )
 
         # Include Decision & Commitment Radar on Evening Update (9 PM)
@@ -294,22 +293,49 @@ class DigestService:
                 )
                 w_you = radar.get("waiting_on_you", [])
                 w_others = radar.get("waiting_on_others", [])
-                if w_you or w_others:
-                    digest_lines.append("\n▸ <b>Decision &amp; Commitment Radar:</b>")
-                    for item in w_you[:2]:
-                        digest_lines.append(
-                            f"• Waiting on you: <b>{escape_html(item['sender'])}</b> — "
-                            f"{escape_html(item['subject'])}"
+                if w_you:
+                    card_fields.append(
+                        CardField(
+                            label="Waiting on You",
+                            value=clip_text(
+                                "; ".join(f"{i['sender']}: {i['subject']}" for i in w_you[:2]),
+                                200,
+                            ),
                         )
-                    for item in w_others[:2]:
-                        digest_lines.append(
-                            f"• Open commitment: {escape_html(item['label'])} "
-                            f"(Due: {escape_html(item['due_date'])})"
+                    )
+                if w_others:
+                    card_fields.append(
+                        CardField(
+                            label="Open Commitments",
+                            value=clip_text(
+                                "; ".join(
+                                    f"{i['label']} (Due: {i['due_date']})" for i in w_others[:2]
+                                ),
+                                200,
+                            ),
                         )
+                    )
             except Exception as exc:
                 logger.debug("digest_radar_skipped", error=str(exc))
 
-        full_digest_text = "\n".join(digest_lines)
+        # Strip HTML tags from report_title for plain-text card title
+        plain_title = report_title.replace("<b>", "").replace("</b>", "").strip()
+        summary_hint = (
+            f"For {user.name or 'there'}. Use /pending to review drafts."
+            if total_pending > 0
+            else f"For {user.name or 'there'}."
+        )
+        digest_card = build_summary_card(
+            title=clip_text(plain_title, 60),
+            summary=clip_text(summary_hint, 280),
+            items=card_items,
+            fields=card_fields[:6],
+            page=1,
+            list_kind="digest",
+            inbox_id=encode_uuid_b62(user.id),
+            show_actions=True,
+        )
+        full_digest_text, digest_keyboard = render_card(digest_card)
 
         # Record last_digest_at so subsequent 3 PM / 9 PM reports only include new emails
         if inspect.iscoroutinefunction(update_user_fn):
@@ -321,23 +347,10 @@ class DigestService:
         # 4. Dispatch to Telegram if linked (always send text; also send voice on morning/forced)
         telegram_link = await self.telegram_repo.get_link_by_user_id(user.id)
         if telegram_link and telegram_link.is_active:
-            keyboard = None
-            frontend_url = self.settings.FRONTEND_BASE_URL.rstrip("/")
-            if frontend_url and not ("localhost" in frontend_url or "127.0.0.1" in frontend_url):
-                keyboard = {
-                    "inline_keyboard": [
-                        [
-                            {
-                                "text": "▸ Review Pending Drafts",
-                                "url": f"{frontend_url}/drafts",
-                            }
-                        ]
-                    ]
-                }
             await self.telegram_client.send_message(
                 chat_id=telegram_link.chat_id,
                 text=full_digest_text,
-                reply_markup=keyboard,
+                reply_markup=digest_keyboard,
             )
 
             should_send_voice = (
