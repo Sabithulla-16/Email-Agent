@@ -144,3 +144,60 @@ class GmailClient:
         except HttpError as err:
             logger.error("gmail_archive_message_failed", msg_id=message_id, error=str(err))
             raise ExternalServiceError(f"Gmail archive message failed: {err}") from err
+
+    async def mark_as_read(self, message_id: str) -> dict[str, Any]:
+        """Remove UNREAD label from a single Gmail message."""
+
+        def _sync_mark() -> dict[str, Any]:
+            service = self._get_service()
+            return cast(
+                dict[str, Any],
+                service.users()
+                .messages()
+                .modify(userId="me", id=message_id, body={"removeLabelIds": ["UNREAD"]})
+                .execute(),
+            )
+
+        try:
+            return await asyncio.to_thread(_sync_mark)
+        except HttpError as err:
+            logger.error("gmail_mark_read_failed", msg_id=message_id, error=str(err))
+            raise ExternalServiceError(f"Gmail mark read failed: {err}") from err
+
+    async def batch_mark_as_read(self, message_ids: list[str]) -> int:
+        """Remove UNREAD label from multiple Gmail messages in one batchModify call."""
+        clean_ids = [mid for mid in message_ids if mid]
+        if not clean_ids:
+            return 0
+
+        def _sync_batch() -> None:
+            service = self._get_service()
+            for i in range(0, len(clean_ids), 1000):
+                chunk = clean_ids[i : i + 1000]
+                service.users().messages().batchModify(
+                    userId="me",
+                    body={"ids": chunk, "removeLabelIds": ["UNREAD"]},
+                ).execute()
+
+        try:
+            await asyncio.to_thread(_sync_batch)
+            return len(clean_ids)
+        except HttpError as err:
+            logger.error("gmail_batch_mark_read_failed", count=len(clean_ids), error=str(err))
+            raise ExternalServiceError(f"Gmail batch mark read failed: {err}") from err
+
+    async def trash_message(self, message_id: str) -> dict[str, Any]:
+        """Move a Gmail message to Trash."""
+
+        def _sync_trash() -> dict[str, Any]:
+            service = self._get_service()
+            return cast(
+                dict[str, Any],
+                service.users().messages().trash(userId="me", id=message_id).execute(),
+            )
+
+        try:
+            return await asyncio.to_thread(_sync_trash)
+        except HttpError as err:
+            logger.error("gmail_trash_message_failed", msg_id=message_id, error=str(err))
+            raise ExternalServiceError(f"Gmail trash message failed: {err}") from err

@@ -41,16 +41,35 @@ def test_base62_uuid_round_trip() -> None:
 
 
 def test_sanitizer_preserves_real_symbols_and_strips_markdown() -> None:
-    raw = "## Invoice_2024\n**Urgent**: C# ticket #4521 for `user_1` ```py\nx = 1\n``` <b>hi</b>"
+    raw = (
+        "## Invoice_2024\n**Urgent**: C# ticket #4521 for `user_1` "
+        "【Email #14】【Email #42】 [Email #7] ```py\nx = 1\n``` <b>hi</b>"
+    )
     cleaned = sanitize_llm_text(raw)
     assert "Invoice_2024" in cleaned
     assert "C#" in cleaned
     assert "#4521" in cleaned
     assert "user_1" in cleaned
+    assert "Email #14" not in cleaned
+    assert "Email #42" not in cleaned
+    assert "Email #7" not in cleaned
     assert "**" not in cleaned
     assert "```" not in cleaned
     assert "<b>" not in cleaned
     assert "## " not in cleaned
+
+
+def test_card_item_auto_clips_long_snippet_without_crashing() -> None:
+    item = CardItem(
+        id="id1",
+        sender="S" * 150,
+        subject="Sub" * 80,
+        snippet="The Training & Placement cell invites proposals. " * 10,
+    )
+    assert len(item.sender) == 120
+    assert len(item.subject) == 160
+    assert len(item.snippet) == 200
+    assert item.snippet.endswith("…")
 
 
 def test_clip_text_appends_ellipsis() -> None:
@@ -234,7 +253,7 @@ async def test_telegram_service_pagination_and_reminder_card() -> None:
     btns = rem_kwargs["reply_markup"]["inline_keyboard"][0]
     assert [b["text"] for b in btns] == ["Snooze", "Open"]
 
-    # 2. Inline callback action answers callback_query and edits message
+    # 2. Inline callback action open_inbox sends a fresh card without crashing
     await svc._handle_callback_query(
         {
             "id": "cb1",
@@ -242,7 +261,6 @@ async def test_telegram_service_pagination_and_reminder_card() -> None:
             "message": {"chat": {"id": chat_id}, "message_id": 99},
         }
     )
-    edit_kwargs = tg_client.edit_message_text.call_args.kwargs
-    assert edit_kwargs["message_id"] == 99
-    assert "7. <b>Sender 6</b>" in edit_kwargs["text"]
+    inbox_kwargs = tg_client.send_message.call_args.kwargs
+    assert "7. <b>Sender 6</b>" in inbox_kwargs["text"]
     tg_client.answer_callback_query.assert_awaited()

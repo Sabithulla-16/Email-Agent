@@ -10,6 +10,7 @@ _BOLD_STAR_RE = re.compile(r"\*\*([^\n*]+?)\*\*")
 _BOLD_UNDER_RE = re.compile(r"__([^\n_]+?)__")
 _HEADING_RE = re.compile(r"(?m)^#{1,6}\s+")
 _HTML_TAG_RE = re.compile(r"</?[a-zA-Z][^>\n]*>")
+_EMAIL_REF_RE = re.compile(r"\s*(?:\[Email\s*#\d+\]|【Email\s*#\d+】)", re.IGNORECASE)
 _MULTI_BLANK_RE = re.compile(r"\n{3,}")
 
 
@@ -28,6 +29,7 @@ def sanitize_llm_text(text: str) -> str:
     cleaned = _BOLD_UNDER_RE.sub(r"\1", cleaned)
     cleaned = _HEADING_RE.sub("", cleaned)
     cleaned = _HTML_TAG_RE.sub("", cleaned)
+    cleaned = _EMAIL_REF_RE.sub("", cleaned)
     cleaned = _MULTI_BLANK_RE.sub("\n\n", cleaned)
     return cleaned.strip()
 

@@ -32,9 +32,10 @@ from app.queue.redis import get_redis
 from app.services.approval_service import ApprovalService
 from app.services.auth_service import AuthService
 from app.services.card_renderer import render_card
-from app.services.card_sanitizer import clip_text
+from app.services.card_sanitizer import clip_text, sanitize_llm_text
 from app.services.digest_service import DigestService
 from app.services.followup_service import FollowupService
+from app.services.gmail_client import GmailClient
 from app.services.groq_service import GroqService
 from app.services.inbox_qa import InboxQAService
 from app.services.notification_service import NotificationService
@@ -342,7 +343,7 @@ class TelegramService:
                             id=str(h.get("email_id") or h.get("id") or "hit")[:32],
                             sender=str(h.get("sender") or ""),
                             subject=str(h.get("subject") or ""),
-                            snippet=str(h.get("summary") or ""),
+                            snippet=sanitize_llm_text(str(h.get("summary") or "")),
                             priority="medium",
                             meta=date_part,
                         )
@@ -796,10 +797,20 @@ class TelegramService:
                             callback_id, "This action expired."
                         )
                     return
+                auth_svc = self.auth_service or getattr(
+                    self.approval_service, "auth_service", None
+                )
+                if auth_svc and getattr(email, "gmail_msg_id", None):
+                    access_token = await auth_svc.get_valid_access_token(user_id)
+                    gmail = GmailClient(access_token)
+                    if action == "archive":
+                        await gmail.archive_message(email.gmail_msg_id)
+                    else:
+                        await gmail.trash_message(email.gmail_msg_id)
                 await self.send_card(
                     chat_id,
                     build_confirmation_card(
-                        title="Archived" if action == "archive" else "Deleted",
+                        title="Archived" if action == "archive" else "Moved to Trash",
                         summary=f"Updated: {email.subject}",
                     ),
                     message_id=message_id,
@@ -818,15 +829,33 @@ class TelegramService:
                 )
             elif action == "open_inbox":
                 card = await self._build_paginated_list_card(user_id=user_id, list_kind="inbox")
-                await self.send_card(chat_id, card, message_id=message_id)
+                await self.send_card(chat_id, card)
             elif action == "mark_all_read":
+                emails = await self.email_repo.list_by_user(user_id=user_id, limit=50)
+                unread_ids = [
+                    e.gmail_msg_id
+                    for e in emails
+                    if getattr(e, "gmail_msg_id", None)
+                    and ("UNREAD" in (e.labels or []) or not e.labels)
+                ]
+                auth_svc = self.auth_service or getattr(
+                    self.approval_service, "auth_service", None
+                )
+                marked_count = 0
+                if auth_svc and unread_ids:
+                    access_token = await auth_svc.get_valid_access_token(user_id)
+                    gmail = GmailClient(access_token)
+                    marked_count = await gmail.batch_mark_as_read(unread_ids)
                 await self.send_card(
                     chat_id,
                     build_confirmation_card(
                         title="Marked as Read",
-                        summary="Your inbox items in this view have been marked as read.",
+                        summary=(
+                            f"Marked {marked_count} email(s) as read in Gmail."
+                            if marked_count > 0
+                            else "No unread emails found to mark as read."
+                        ),
                     ),
-                    message_id=message_id,
                 )
             elif action == "undo":
                 await self.send_card(

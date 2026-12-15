@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.services.card_sanitizer import clip_text
 
 CardType = Literal[
     "new_email",
@@ -58,6 +60,16 @@ class CardField(BaseModel):
     label: str = Field(..., min_length=1, max_length=48)
     value: str = Field(..., min_length=1, max_length=200)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _clip_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            if "label" in data and isinstance(data["label"], str):
+                data["label"] = clip_text(data["label"].strip() or "Info", 48)
+            if "value" in data and isinstance(data["value"], str):
+                data["value"] = clip_text(data["value"].strip() or "-", 200)
+        return data
+
 
 class CardItem(BaseModel):
     """Typed list item for paginated digests, pending drafts, and search results."""
@@ -70,6 +82,16 @@ class CardItem(BaseModel):
     snippet: str = Field(default="", max_length=200)
     priority: CardPriority = "medium"
     meta: str = Field(default="", max_length=80)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _clip_item_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            limits = {"id": 40, "sender": 120, "subject": 160, "snippet": 200, "meta": 80}
+            for key, max_len in limits.items():
+                if key in data and isinstance(data[key], str):
+                    data[key] = clip_text(data[key].strip(), max_len)
+        return data
 
 
 class CardButton(BaseModel):
@@ -125,6 +147,25 @@ class TelegramCard(BaseModel):
     total_pages: int = Field(default=1, ge=1)
     list_kind: str = Field(default="", max_length=24)
     buttons: list[list[CardButton]] = Field(default_factory=list, max_length=3)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _clip_card_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            limits = {
+                "title": 60,
+                "sender": 160,
+                "subject": 200,
+                "time": 80,
+                "summary": 280,
+                "body": 1500,
+                "draft": 1800,
+                "list_kind": 24,
+            }
+            for key, max_len in limits.items():
+                if key in data and isinstance(data[key], str):
+                    data[key] = clip_text(data[key].strip(), max_len)
+        return data
 
     @field_validator("buttons")
     @classmethod
