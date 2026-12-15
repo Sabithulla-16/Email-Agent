@@ -1,5 +1,6 @@
 """Email and Analysis repository."""
 
+import re
 from datetime import datetime
 from typing import Any, cast
 from uuid import UUID
@@ -328,7 +329,7 @@ class EmailRepo(BaseRepo):
 
         tokens = [t for t in clean_q.split() if len(t) >= 2] or [clean_q]
         emails = await self.list_by_user(user_id=user_id, limit=scan_limit)
-        scored: list[tuple[float, dict[str, Any]]] = []
+        scored: list[tuple[tuple[float, float], dict[str, Any]]] = []
 
         for em in emails:
             summary_text = ""
@@ -350,20 +351,28 @@ class EmailRepo(BaseRepo):
             ).lower()
 
             score = 0.0
+            matched_tokens = 0
+            subj_l = (em.subject or "").lower()
+            sender_l = f"{em.sender or ''} {em.sender_email or ''}".lower()
+
             if clean_q in haystack:
                 score += 5.0
             for tok in tokens:
-                if tok in (em.subject or "").lower():
+                tok_re = re.compile(rf"\b{re.escape(tok)}\b")
+                if tok_re.search(subj_l):
                     score += 2.0
-                elif tok in (em.sender or "").lower() or tok in (em.sender_email or "").lower():
+                    matched_tokens += 1
+                elif tok_re.search(sender_l):
                     score += 1.5
-                elif tok in haystack:
+                    matched_tokens += 1
+                elif tok_re.search(haystack):
                     score += 1.0
+                    matched_tokens += 1
 
-            if score > 0:
+            if score > 0 and matched_tokens > 0:
                 scored.append(
                     (
-                        score,
+                        (1.0 if matched_tokens == len(tokens) else 0.0, score),
                         {
                             "id": str(em.id),
                             "gmail_msg_id": em.gmail_msg_id,
@@ -377,5 +386,7 @@ class EmailRepo(BaseRepo):
                     )
                 )
 
+        if len(tokens) > 1 and any(item[0][0] == 1.0 for item in scored):
+            scored = [item for item in scored if item[0][0] == 1.0]
         scored.sort(key=lambda item: item[0], reverse=True)
         return [item[1] for item in scored[:limit]]

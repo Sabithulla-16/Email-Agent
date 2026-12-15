@@ -72,6 +72,30 @@ def test_card_item_auto_clips_long_snippet_without_crashing() -> None:
     assert item.snippet.endswith("…")
 
 
+def test_sanitizer_converts_markdown_tables_to_clean_bullets() -> None:
+    raw = (
+        "Here are the emails:\n\n"
+        "| # | Date & Time | Subject | Summary |\n"
+        "|---|-------------|---------|---------|\n"
+        "| 14 | 2026-12-14 13:48 | Re: Team VIKRAM | Extended deadline. |\n"
+        "| 42 | 2026-12-11 05:54 | Team VIKRAM | Recruitment open. |\n"
+    )
+    cleaned = sanitize_llm_text(raw)
+    assert "|---" not in cleaned
+    assert "|" not in cleaned
+    assert "• 2026-12-14 13:48 — Re: Team VIKRAM — Extended deadline." in cleaned
+    assert "• 2026-12-11 05:54 — Team VIKRAM — Recruitment open." in cleaned
+
+
+def test_digest_open_inbox_button_opens_gmail_url() -> None:
+    card = build_summary_card(title="Morning Digest", items=[])
+    _, markup = render_card(card)
+    assert markup is not None
+    first_btn = markup["inline_keyboard"][0][0]
+    assert first_btn["text"] == "Open Inbox"
+    assert first_btn["url"] == "https://mail.google.com/mail/u/0/#inbox"
+
+
 def test_clip_text_appends_ellipsis() -> None:
     assert clip_text("hello", 10) == "hello"
     clipped = clip_text("A" * 70, 60)

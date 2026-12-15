@@ -254,7 +254,11 @@ def build_summary_card(
     elif show_actions:
         rows.append(
             [
-                make_button("Open Inbox", callback=f"open_inbox:{inbox_id}", style="primary"),
+                make_button(
+                    "Open Inbox",
+                    url="https://mail.google.com/mail/u/0/#inbox",
+                    style="primary",
+                ),
                 make_button("Mark All Read", callback=f"mark_all_read:{inbox_id}", style="success"),
             ]
         )
