@@ -258,13 +258,6 @@ class NotificationService:
             url_row.append(
                 make_button("◷ Calendar", url=meeting_info["calendar_url"], style="primary")
             )
-        frontend_url = self.settings.FRONTEND_BASE_URL.rstrip("/")
-        if frontend_url and not ("localhost" in frontend_url or "127.0.0.1" in frontend_url):
-            url_row.append(
-                make_button(
-                    "⟡ Web App", url=f"{frontend_url}/drafts/{draft.id}", style="primary"
-                )
-            )
         if url_row:
             button_rows.append(url_row[:2])
 

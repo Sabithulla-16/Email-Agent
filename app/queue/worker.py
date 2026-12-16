@@ -172,12 +172,20 @@ async def run_user_sync_pipeline(ctx: dict[str, Any], user_id: str) -> dict[str,
                 continue
 
             # Perform Groq LLM analysis
-            if user_groq_key:
-                analysis_data = await groq_svc.analyze_email(full_email, api_key=user_groq_key)
-            else:
-                analysis_data = await groq_svc.analyze_email(full_email)
-            stored_analysis = await email_repo.upsert_analysis(analysis_data)
-            analyzed_count += 1
+            try:
+                if user_groq_key:
+                    analysis_data = await groq_svc.analyze_email(full_email, api_key=user_groq_key)
+                else:
+                    analysis_data = await groq_svc.analyze_email(full_email)
+                stored_analysis = await email_repo.upsert_analysis(analysis_data)
+                analyzed_count += 1
+            except Exception as exc:
+                logger.error(
+                    "pipeline_email_analysis_failed",
+                    email_id=str(full_email.id),
+                    error=str(exc),
+                )
+                continue
 
             # Check if reply draft should be generated
             if stored_analysis.needs_reply and not any(

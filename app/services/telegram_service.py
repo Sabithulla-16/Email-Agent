@@ -2222,17 +2222,6 @@ class TelegramService:
             ],
         ]
 
-        frontend_url = self.settings.FRONTEND_BASE_URL.rstrip("/")
-        if frontend_url and not ("localhost" in frontend_url or "127.0.0.1" in frontend_url):
-            inline_rows.append(
-                [
-                    {
-                        "text": "⟡ View in Web App",
-                        "url": f"{frontend_url}/drafts/{draft.id}",
-                    }
-                ]
-            )
-
         keyboard = {"inline_keyboard": inline_rows}
 
         msg_text = (

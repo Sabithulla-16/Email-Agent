@@ -211,12 +211,8 @@ class SyncService:
         return synced, newest_history_id
 
     async def _initial_sync(self, user: UserRow, client: GmailClient) -> tuple[int, str | None]:
-        """Fetch emails from the last N days (default 3) across all pages up to SYNC_DAILY_CAP."""
-        lookback_days = self.settings.SYNC_LOOKBACK_DAYS
-        cutoff_date = (datetime.now(UTC) - timedelta(days=lookback_days)).strftime("%Y/%m/%d")
-        query = f"after:{cutoff_date} -label:DRAFT -label:SPAM -label:TRASH"
-        logger.info("running_initial_sync", user_id=str(user.id), query=query)
-        return await self._paginated_query_sync(user, client, query, sync_kind="initial")
+        """Fetch only today's emails for a new user to avoid Groq rate-limit spikes."""
+        return await self._sync_today_only(user, client)
 
     async def _sync_today_only(self, user: UserRow, client: GmailClient) -> tuple[int, str | None]:
         """Fetch only emails received on the current local day (after long disconnect)."""
