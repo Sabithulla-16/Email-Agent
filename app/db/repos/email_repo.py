@@ -315,6 +315,36 @@ class EmailRepo(BaseRepo):
 
         await self._execute_with_retry(_query)
 
+    async def mark_emails_read(self, user_id: UUID | str, emails: list[Any]) -> None:
+        """Remove UNREAD from local email labels after marking read in Gmail."""
+        if not emails:
+            return
+
+        groups: dict[tuple[str, ...], list[str]] = {}
+        for em in emails:
+            msg_id = getattr(em, "gmail_msg_id", None)
+            if not msg_id:
+                continue
+            new_labels = [lbl for lbl in (getattr(em, "labels", None) or []) if lbl != "UNREAD"]
+            if not new_labels:
+                new_labels = ["READ"]
+            groups.setdefault(tuple(new_labels), []).append(msg_id)
+
+        for labels_tuple, msg_ids in groups.items():
+            async def _query(
+                labels_list: list[str] = list(labels_tuple),
+                ids: list[str] = msg_ids,
+            ) -> None:
+                await (
+                    self.client.table("emails")
+                    .update({"labels": labels_list})
+                    .eq("user_id", str(user_id))
+                    .in_("gmail_msg_id", ids)
+                    .execute()
+                )
+
+            await self._execute_with_retry(_query)
+
     async def search_decrypted(
         self,
         user_id: UUID | str,

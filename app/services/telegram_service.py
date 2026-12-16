@@ -832,12 +832,12 @@ class TelegramService:
                 await self.send_card(chat_id, card)
             elif action == "mark_all_read":
                 emails = await self.email_repo.list_by_user(user_id=user_id, limit=50)
-                unread_ids = [
-                    e.gmail_msg_id
+                unread_emails = [
+                    e
                     for e in emails
-                    if getattr(e, "gmail_msg_id", None)
-                    and ("UNREAD" in (e.labels or []) or not e.labels)
+                    if getattr(e, "gmail_msg_id", None) and "UNREAD" in (e.labels or [])
                 ]
+                unread_ids = [e.gmail_msg_id for e in unread_emails]
                 auth_svc = self.auth_service or getattr(
                     self.approval_service, "auth_service", None
                 )
@@ -846,6 +846,8 @@ class TelegramService:
                     access_token = await auth_svc.get_valid_access_token(user_id)
                     gmail = GmailClient(access_token)
                     marked_count = await gmail.batch_mark_as_read(unread_ids)
+                    if marked_count > 0 and hasattr(self.email_repo, "mark_emails_read"):
+                        await self.email_repo.mark_emails_read(user_id, unread_emails)
                 await self.send_card(
                     chat_id,
                     build_confirmation_card(

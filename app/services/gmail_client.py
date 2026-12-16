@@ -1,6 +1,7 @@
 """Gmail API client running synchronous google-api-python-client calls in asyncio.to_thread."""
 
 import asyncio
+import threading
 from typing import Any, cast
 
 import structlog
@@ -22,13 +23,16 @@ class GmailClient:
 
     def __init__(self, access_token: str) -> None:
         self.access_token = access_token
-        self._service: Resource | None = None
+        self._thread_local = threading.local()
 
     def _get_service(self) -> Resource:
-        if self._service is None:
+        # googleapiclient/httplib2 is not thread-safe; keep one Resource per worker thread.
+        service: Resource | None = getattr(self._thread_local, "service", None)
+        if service is None:
             creds = Credentials(token=self.access_token)  # type: ignore[no-untyped-call]
-            self._service = build("gmail", "v1", credentials=creds, cache_discovery=True)
-        return self._service
+            service = build("gmail", "v1", credentials=creds, cache_discovery=True)
+            self._thread_local.service = service
+        return service
 
     async def list_messages(
         self,

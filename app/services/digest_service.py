@@ -188,6 +188,11 @@ class DigestService:
             )
         else:
             emails = await self.email_repo.list_by_user(user_id=user.id, limit=20)
+            emails = [
+                e
+                for e in emails
+                if not getattr(e, "labels", None) or "UNREAD" in (e.labels or [])
+            ]
 
         # For 3 PM and 9 PM incremental slots, skip notification if no extra emails arrived
         update_user_fn = getattr(self.user_repo, "update_user", None)
@@ -358,7 +363,7 @@ class DigestService:
             )
             voice_sent = False
             send_voice_fn = getattr(self.telegram_client, "send_voice", None)
-            if should_send_voice and inspect.iscoroutinefunction(send_voice_fn):
+            if should_send_voice and total_emails > 0 and inspect.iscoroutinefunction(send_voice_fn):
                 try:
                     script = build_spoken_script(
                         user_name=user.name or "there",
