@@ -363,7 +363,11 @@ class DigestService:
             )
             voice_sent = False
             send_voice_fn = getattr(self.telegram_client, "send_voice", None)
-            if should_send_voice and total_emails > 0 and inspect.iscoroutinefunction(send_voice_fn):
+            if (
+                should_send_voice
+                and total_emails > 0
+                and inspect.iscoroutinefunction(send_voice_fn)
+            ):
                 try:
                     script = build_spoken_script(
                         user_name=user.name or "there",

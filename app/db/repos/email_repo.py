@@ -332,14 +332,14 @@ class EmailRepo(BaseRepo):
 
         for labels_tuple, msg_ids in groups.items():
             async def _query(
-                labels_list: list[str] = list(labels_tuple),
-                ids: list[str] = msg_ids,
+                labels_tup: tuple[str, ...] = labels_tuple,
+                ids: tuple[str, ...] = tuple(msg_ids),
             ) -> None:
                 await (
                     self.client.table("emails")
-                    .update({"labels": labels_list})
+                    .update({"labels": list(labels_tup)})
                     .eq("user_id", str(user_id))
-                    .in_("gmail_msg_id", ids)
+                    .in_("gmail_msg_id", list(ids))
                     .execute()
                 )
 

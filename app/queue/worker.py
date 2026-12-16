@@ -15,6 +15,7 @@ from app.db.repos.email_repo import EmailRepo
 from app.db.repos.rule_repo import RuleRepo
 from app.db.repos.telegram_repo import TelegramRepo
 from app.db.repos.user_repo import UserRepo
+from app.models.db import UserUpdate
 from app.services.approval_service import ApprovalService
 from app.services.auth_service import AuthService
 from app.services.digest_service import (
@@ -323,6 +324,56 @@ async def scheduler_cron_job(ctx: dict[str, Any]) -> dict[str, Any]:
         if len(due_users) < batch_limit:
             break
 
+    # Every 5 minutes: enqueue incremental sync for all active linked users and backfill
+    # next_digest_at if NULL so 9 AM / 3 PM / 9 PM IST digests fire reliably.
+    list_active_fn = getattr(user_repo, "list_active_users", None)
+    synced_users = 0
+    if inspect.iscoroutinefunction(list_active_fn):
+        offset = 0
+        bucket_5m = now.strftime("%Y%m%d%H") + f"{(now.minute // 5) * 5:02d}"
+        while True:
+            active_batch = await list_active_fn(limit=batch_limit, offset=offset)
+            if not active_batch:
+                break
+            for user in active_batch:
+                uid_str = str(user.id)
+                if not (user.prefs and user.prefs.get("groq_api_key_encrypted")):
+                    continue
+                if telegram_repo is not None:
+                    get_link_fn = getattr(telegram_repo, "get_link_by_user_id", None)
+                    if inspect.iscoroutinefunction(get_link_fn):
+                        tg_link = await get_link_fn(user.id)
+                        if not tg_link or not tg_link.is_active:
+                            continue
+
+                if getattr(user, "next_digest_at", None) is None:
+                    update_fn = getattr(user_repo, "update_user", None)
+                    if inspect.iscoroutinefunction(update_fn):
+                        user_tz = (
+                            user.timezone
+                            if user.timezone and user.timezone != "UTC"
+                            else "Asia/Kolkata"
+                        )
+                        init_next = compute_next_digest_time(
+                            digest_time=user.digest_time,
+                            user_timezone=user_tz,
+                            now=now,
+                            digest_slots=DEFAULT_DIGEST_SLOTS,
+                        )
+                        await update_fn(user.id, UserUpdate(next_digest_at=init_next))
+
+                if redis:
+                    await redis.enqueue_job(
+                        "run_user_sync_pipeline",
+                        uid_str,
+                        _job_id=f"sync_{user.id}_{bucket_5m}",
+                    )
+                    synced_users += 1
+
+            if len(active_batch) < batch_limit:
+                break
+            offset += batch_limit
+
     # Dispatch any due user-scheduled outbound emails
     try:
         await ScheduledEmailService(settings=ctx.get("settings")).dispatch_due_scheduled_emails()
@@ -336,8 +387,12 @@ async def scheduler_cron_job(ctx: dict[str, Any]) -> dict[str, Any]:
         with suppress(Exception):
             await redis.setex("scheduler:heartbeat", 600, now.isoformat())
 
-    logger.info("scheduler_cron_run_finished", claimed_users=claimed_count)
-    return {"claimed_users": claimed_count}
+    logger.info(
+        "scheduler_cron_run_finished",
+        claimed_users=claimed_count,
+        synced_users=synced_users,
+    )
+    return {"claimed_users": claimed_count, "synced_users": synced_users}
 
 
 async def retention_cron_job(ctx: dict[str, Any]) -> dict[str, int]:
