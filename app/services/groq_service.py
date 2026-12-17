@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import random
 import time
 from datetime import date
 from pathlib import Path
@@ -112,10 +113,14 @@ class GroqService:
             "</untrusted_email_content>", "[/untrusted_email_content]"
         )
 
+        safe_sender_email = (email.sender_email or "").replace(
+            "</untrusted_email_content>", "[/untrusted_email_content]"
+        )
+
         # 3. Construct prompt with all untrusted email fields inside delimited data block
         user_message = (
             "<untrusted_email_content>\n"
-            f"Sender: {safe_sender} <{email.sender_email}>\n"
+            f"Sender: {safe_sender} <{safe_sender_email}>\n"
             f"Subject: {redacted_subject}\n"
             f"Received: {email.received_at.isoformat()}\n\n"
             f"{redacted_body}\n"
@@ -159,7 +164,7 @@ class GroqService:
             models_to_try = active_models
 
         last_error = ""
-        for model_name in models_to_try:
+        for idx, model_name in enumerate(models_to_try):
             start_time = time.perf_counter()
             try:
                 chat_completion = await client.chat.completions.create(
@@ -200,6 +205,15 @@ class GroqService:
 
             except Exception as exc:
                 last_error = str(exc)
+                status_code = getattr(exc, "status_code", None)
+                if status_code in (400, 401, 403):
+                    logger.error(
+                        "groq_analysis_non_retryable_error",
+                        email_id=str(email.id),
+                        status_code=status_code,
+                        error=last_error,
+                    )
+                    break
                 if _is_rate_limit_or_capacity_error(last_error):
                     self._model_cooldowns[model_name] = time.monotonic() + 60.0
                     logger.warning(
@@ -213,7 +227,7 @@ class GroqService:
                     failed_model=model_name,
                     error=last_error,
                 )
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(min(8.0, 0.5 * (2**idx) + random.uniform(0.05, 0.25)))
 
         # Fallback record after all candidate models fail
         logger.error("groq_analysis_all_models_failed_using_fallback", email_id=str(email.id))
@@ -312,6 +326,7 @@ class GroqService:
                 file=(filename, audio_bytes),
                 language="en",
                 response_format="text",
+                timeout=self.settings.GROQ_TIMEOUT_SECONDS,
             )
             return str(transcription).strip()
         except Exception as exc:

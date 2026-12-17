@@ -304,9 +304,11 @@ class TelegramService:
             show_actions = bool(items)
 
         elif list_kind == "followups":
-            title = "Tracked Commitments"
-            commitments = await FollowupService().list_open_commitments(user_id)
-            for idx, c in enumerate(commitments[:25]):
+            title = "Tracked Commitments & Follow-ups"
+            followup_svc = FollowupService()
+            commitments = await followup_svc.list_open_commitments(user_id)
+            open_followups = await followup_svc.list_open_followups(user_id)
+            for idx, c in enumerate(commitments[:15]):
                 due = str(c.get("due_date", "Pending"))
                 promise = str(c.get("promise", ""))
                 cid = str(c.get("email_id") or f"c{idx}")
@@ -320,10 +322,25 @@ class TelegramService:
                         meta=f"Due: {due}",
                     )
                 )
+            for idx, f in enumerate(open_followups[:15]):
+                due = str(f.get("due_at") or "Pending")[:10]
+                subj = str(f.get("subject") or "Follow-up")
+                recip = str(f.get("recipient") or "")
+                fid = str(f.get("email_id") or f"f{idx}")
+                items.append(
+                    CardItem(
+                        id=fid[:32],
+                        sender=recip or "Follow-up",
+                        subject=subj,
+                        snippet="",
+                        priority="medium",
+                        meta=f"Follow-up due: {due}",
+                    )
+                )
             summary = (
-                f"{len(items)} open commitment(s)."
+                f"{len(items)} open commitment(s) and follow-up(s)."
                 if items
-                else "No open promises or commitments detected."
+                else "No open promises or follow-ups detected."
             )
             show_actions = False
 
@@ -776,9 +793,7 @@ class TelegramService:
                             callback_id, "This action expired."
                         )
                     return
-                prio: CardPriority = (
-                    "high" if "important" in (email.labels or []) else "medium"
-                )
+                prio: CardPriority = "high" if "important" in (email.labels or []) else "medium"
                 await self.send_card(
                     chat_id,
                     build_new_email_card(
@@ -797,9 +812,7 @@ class TelegramService:
                             callback_id, "This action expired."
                         )
                     return
-                auth_svc = self.auth_service or getattr(
-                    self.approval_service, "auth_service", None
-                )
+                auth_svc = self.auth_service or getattr(self.approval_service, "auth_service", None)
                 if auth_svc and getattr(email, "gmail_msg_id", None):
                     access_token = await auth_svc.get_valid_access_token(user_id)
                     gmail = GmailClient(access_token)
@@ -838,9 +851,7 @@ class TelegramService:
                     if getattr(e, "gmail_msg_id", None) and "UNREAD" in (e.labels or [])
                 ]
                 unread_ids = [e.gmail_msg_id for e in unread_emails]
-                auth_svc = self.auth_service or getattr(
-                    self.approval_service, "auth_service", None
-                )
+                auth_svc = self.auth_service or getattr(self.approval_service, "auth_service", None)
                 marked_count = 0
                 if auth_svc and unread_ids:
                     access_token = await auth_svc.get_valid_access_token(user_id)
@@ -1750,7 +1761,10 @@ class TelegramService:
         elif cmd == "/radar":
             try:
                 radar = await FollowupService().get_radar_summary(
-                    user_id=user_id, email_repo=self.email_repo, limit=5
+                    user_id=user_id,
+                    email_repo=self.email_repo,
+                    draft_repo=self.draft_repo,
+                    limit=5,
                 )
                 w_you = radar.get("waiting_on_you", [])
                 w_others = radar.get("waiting_on_others", [])
@@ -2010,6 +2024,42 @@ class TelegramService:
                 ),
             )
 
+        elif cmd == "/export":
+            try:
+                from app.core.rate_limit import rate_limit_export
+                from app.services.export_service import build_user_export_csv
+
+                await rate_limit_export(user_id)
+                csv_bytes, row_count, truncated = await build_user_export_csv(
+                    self.email_repo.client, user_id
+                )
+                if row_count == 0:
+                    await self.telegram_client.send_message(
+                        chat_id=chat_id,
+                        text="▪ <b>Export</b>\n\nNo synced emails found to export yet.",
+                    )
+                    return
+                stamp = datetime.now(UTC).strftime("%Y%m%d")
+                trunc_note = " (truncated to 5 MiB)" if truncated else ""
+                sent = await self.telegram_client.send_document(
+                    chat_id=chat_id,
+                    document_bytes=csv_bytes,
+                    filename=f"email_report_{stamp}.csv",
+                    caption=f"◈ <b>Email Report</b> — {row_count} email(s){trunc_note}",
+                    mime_type="text/csv",
+                )
+                if not sent:
+                    await self.telegram_client.send_message(
+                        chat_id=chat_id,
+                        text="! Could not upload CSV report to Telegram. Please try again.",
+                    )
+            except Exception as exc:
+                logger.error("telegram_export_failed", error=str(exc))
+                await self.telegram_client.send_message(
+                    chat_id=chat_id,
+                    text=f"! Export failed: {escape_html(str(exc))}",
+                )
+
         elif cmd == "/help":
             await self.telegram_client.send_message(
                 chat_id=chat_id,
@@ -2022,6 +2072,7 @@ class TelegramService:
                     "Guided 3-step email scheduler (sends automatically at scheduled time)\n"
                     "• <code>/manage</code> (or <code>/scheduled</code>) — "
                     "Edit, reschedule, or cancel pending emails\n"
+                    "• <code>/export</code> — Download a lightweight CSV email report\n"
                     "• <code>/pending</code> — Review and approve waiting reply drafts\n"
                     "• <code>/cancel</code> — Cancel an active /create or /schedule flow\n\n"
                     "<b>▸ Inbox Intelligence</b>\n"

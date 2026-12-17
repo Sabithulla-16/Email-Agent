@@ -45,6 +45,37 @@ INITIAL_SCOPES = [
 ]
 
 
+_MAX_CLOCK_SKEW_SECONDS = 30
+_LOCAL_CONSUMED_NONCES: dict[str, float] = {}
+
+
+def _consume_nonce_local(key: str, ttl_seconds: int) -> bool:
+    """In-process fallback one-time nonce store when Redis is unavailable."""
+    now = time.time()
+    # Bound memory by pruning expired entries
+    if len(_LOCAL_CONSUMED_NONCES) > 1000:
+        expired = [k for k, exp in _LOCAL_CONSUMED_NONCES.items() if exp <= now]
+        for k in expired:
+            _LOCAL_CONSUMED_NONCES.pop(k, None)
+    if key in _LOCAL_CONSUMED_NONCES and _LOCAL_CONSUMED_NONCES[key] > now:
+        return False
+    _LOCAL_CONSUMED_NONCES[key] = now + ttl_seconds
+    return True
+
+
+async def _consume_nonce_atomic(namespace: str, nonce: str, ttl_seconds: int) -> bool:
+    """Atomically consume a one-time nonce via Redis SET NX EX, with local fallback."""
+    redis_key = f"nonce:{namespace}:{nonce}"
+    redis = get_redis()
+    if redis is not None:
+        try:
+            claimed = await redis.set(redis_key, "1", ex=max(60, ttl_seconds), nx=True)
+            return bool(claimed)
+        except Exception as exc:
+            logger.warning("redis_nonce_consume_failed", namespace=namespace, error=str(exc))
+    return _consume_nonce_local(redis_key, ttl_seconds)
+
+
 class AuthService:
     """Handles Google OAuth flows, token encryption, and session lifecycle."""
 
@@ -103,6 +134,9 @@ class AuthService:
         except ValueError:
             raise ValidationError("Invalid timestamp in OAuth state") from None
 
+        if ts - time.time() > _MAX_CLOCK_SKEW_SECONDS:
+            raise ValidationError("OAuth state timestamp is invalid (future timestamp).")
+
         if time.time() - ts > max_age_seconds:
             raise ValidationError("OAuth state has expired. Please try logging in again.")
 
@@ -128,6 +162,18 @@ class AuthService:
 
         return client_state, recovered_verifier
 
+    async def consume_signed_state(
+        self, state: str, max_age_seconds: int = 600
+    ) -> tuple[str, str | None]:
+        """Verify OAuth state AND atomically consume its nonce to prevent replay."""
+        client_state, recovered_verifier = self.verify_signed_state(
+            state, max_age_seconds=max_age_seconds
+        )
+        nonce = state.split(":")[1]
+        if not await _consume_nonce_atomic("oauth_state", nonce, max_age_seconds):
+            raise ValidationError("OAuth state has already been used. Please sign in again.")
+        return client_state, recovered_verifier
+
     def create_telegram_link_token(self, chat_id: int) -> str:
         """Create short-lived HMAC-signed token binding a Telegram chat_id for OAuth start."""
         ts = str(int(time.time()))
@@ -148,6 +194,8 @@ class AuthService:
             chat_id = int(chat_id_str)
         except ValueError:
             raise ValidationError("Invalid Telegram link token payload") from None
+        if ts - time.time() > _MAX_CLOCK_SKEW_SECONDS:
+            raise ValidationError("Telegram link token timestamp is invalid (future timestamp).")
         if time.time() - ts > max_age_seconds:
             raise ValidationError("Telegram link token expired. Please run /start again.")
         raw = f"{ts_str}:{nonce}:{chat_id_str}"
@@ -155,6 +203,14 @@ class AuthService:
         expected_sig = hmac.new(secret, raw.encode("utf-8"), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(sig, expected_sig):
             raise ValidationError("Invalid Telegram link token signature")
+        return chat_id
+
+    async def consume_telegram_link_token(self, token: str, max_age_seconds: int = 600) -> int:
+        """Verify Telegram link token AND atomically consume its nonce to prevent replay."""
+        chat_id = self.verify_telegram_link_token(token, max_age_seconds=max_age_seconds)
+        nonce = token.split(":")[1]
+        if not await _consume_nonce_atomic("tg_link", nonce, max_age_seconds):
+            raise ValidationError("Telegram link token has already been used. Run /start again.")
         return chat_id
 
     def build_authorization_url(
@@ -299,7 +355,10 @@ class AuthService:
             if not redis:
                 return
             ttl = max(60, expires_in - 60)
-            enc_token = self.vault.encrypt_field(token) or token
+            enc_token = self.vault.encrypt_field(token)
+            if not enc_token:
+                logger.warning("skipping_cache_empty_encrypted_token", user_id=str(user_id))
+                return
             await redis.setex(f"gmail_access_token:{user_id}", ttl, enc_token)
         except Exception as exc:
             logger.warning("failed_to_cache_access_token_in_redis", error=str(exc))
@@ -315,8 +374,12 @@ class AuthService:
                     decrypted = self.vault.decrypt_field(cached)
                     if decrypted:
                         return decrypted
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning(
+                "cached_access_token_decrypt_failed",
+                user_id=str(user_id),
+                error=str(exc),
+            )
 
         # 2. Load stored refresh token
         oauth_row = await self.user_repo.get_oauth_token(user_id)
@@ -347,8 +410,22 @@ class AuthService:
                 tokens = resp.json()
                 new_access_token = tokens["access_token"]
                 expires_in = tokens.get("expires_in", 3600)
+                # Persist rotated refresh_token if Google issued a new one
+                rotated_refresh = tokens.get("refresh_token")
+                if isinstance(rotated_refresh, str) and rotated_refresh.strip():
+                    enc_refresh, key_ver = self.vault.encrypt(rotated_refresh.strip())
+                    await self.user_repo.upsert_oauth_token(
+                        OAuthTokenUpsert(
+                            user_id=str(user_id),
+                            refresh_token_enc=enc_refresh,
+                            key_version=key_ver,
+                            scopes=oauth_row.scopes,
+                            status=OAuthStatus.ACTIVE,
+                        )
+                    )
+                else:
+                    await self.user_repo.update_token_status(user_id, OAuthStatus.ACTIVE.value)
                 await self._cache_access_token(user_id, new_access_token, int(expires_in))
-                await self.user_repo.update_token_status(user_id, OAuthStatus.ACTIVE.value)
                 return new_access_token
 
             # Handle invalid_grant per requirement
@@ -360,8 +437,8 @@ class AuthService:
                     "Google refresh token invalid or revoked. Please sign in again."
                 )
 
-            logger.error("google_token_refresh_failed", status=resp.status_code, body=body)
-            raise UnauthorizedError(f"Failed to refresh access token: {body}")
+            logger.error("google_token_refresh_failed", status=resp.status_code)
+            raise UnauthorizedError("Failed to refresh Google access token. Please sign in again.")
 
     # -------------------------------------------------------------------------
     # Sessions & CSRF
@@ -411,6 +488,10 @@ class AuthService:
         """Revoke active session token."""
         token_hash = self.hash_token(raw_session_token)
         await self.user_repo.revoke_session(token_hash)
+
+    async def revoke_all_user_sessions(self, user_id: UUID | str) -> int:
+        """Revoke all active sessions for a user."""
+        return await self.user_repo.revoke_all_sessions(user_id)
 
     def generate_csrf_token(self) -> str:
         """Generate a random cryptographic CSRF token for double-submit cookie."""

@@ -113,7 +113,7 @@ async def delete_rule(
 # -----------------------------------------------------------------------------
 @router.get("/qa", dependencies=[Depends(rate_limit_qa)])
 async def inbox_qa(
-    q: Annotated[str, Query(min_length=2, description="Natural language question")],
+    q: Annotated[str, Query(min_length=2, max_length=500, description="Natural language question")],
     current_user: Annotated[UserRow, Depends(get_current_user)],
     email_repo: Annotated[EmailRepo, Depends(get_email_repo)],
 ) -> dict[str, Any]:
@@ -131,7 +131,7 @@ async def inbox_qa(
 
 @router.get("/search")
 async def search_emails(
-    q: Annotated[str, Query(min_length=2, description="Search query")],
+    q: Annotated[str, Query(min_length=2, max_length=500, description="Search query")],
     current_user: Annotated[UserRow, Depends(get_current_user)],
     email_repo: Annotated[EmailRepo, Depends(get_email_repo)],
     limit: int = 5,

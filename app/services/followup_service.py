@@ -98,10 +98,68 @@ class FollowupService:
             logger.debug("list_commitments_failed", error=str(exc))
             return []
 
+    async def list_open_followups(
+        self, user_id: UUID | str, limit: int = 25
+    ) -> list[dict[str, Any]]:
+        """List unresolved follow-ups for a user."""
+        vault = get_token_vault()
+        try:
+            res = await (
+                self.client.table("followups")
+                .select("id,user_id,email_id,recipient,subject,sent_at,due_at,resolved,created_at")
+                .eq("user_id", str(user_id))
+                .eq("resolved", False)
+                .order("due_at", desc=False)
+                .limit(limit)
+                .execute()
+            )
+            rows = []
+            for item in res.data or []:
+                row = dict(cast(dict[str, Any], item))
+                row["subject"] = vault.decrypt_field(row.get("subject")) or "Follow-up"
+                row["recipient"] = vault.decrypt_field(row.get("recipient")) or ""
+                rows.append(row)
+            return rows
+        except Exception as exc:
+            logger.debug("list_open_followups_failed", error=str(exc))
+            return []
+
+    async def register_followup(
+        self,
+        user_id: UUID | str,
+        email_id: UUID | str | None,
+        recipient: str,
+        subject: str,
+        days_due: int = 3,
+    ) -> dict[str, Any] | None:
+        """Track a sent email in followups so /radar and /followups can nudge if no reply."""
+        now = datetime.now(UTC)
+        due_at = now + timedelta(days=days_due)
+        vault = get_token_vault()
+        payload = {
+            "user_id": str(user_id),
+            "email_id": str(email_id) if email_id else None,
+            "recipient": vault.encrypt_field(recipient),
+            "subject": vault.encrypt_field(subject or "Follow-up"),
+            "sent_at": now.isoformat(),
+            "due_at": due_at.isoformat(),
+            "resolved": False,
+            "created_at": now.isoformat(),
+        }
+        try:
+            res = await self.client.table("followups").insert(payload).execute()
+            if res.data:
+                return dict(cast(dict[str, Any], res.data[0]))
+            return None
+        except Exception as exc:
+            logger.debug("register_followup_failed", error=str(exc))
+            return None
+
     async def get_radar_summary(
         self,
         user_id: UUID | str,
         email_repo: Any | None = None,
+        draft_repo: Any | None = None,
         limit: int = 5,
     ) -> dict[str, list[dict[str, Any]]]:
         """Compile 'People waiting on you' and 'People you are waiting on' for user_id."""
@@ -114,6 +172,22 @@ class FollowupService:
                 for em in recent_emails:
                     analysis = await email_repo.get_analysis(em.id)
                     if analysis and analysis.needs_reply:
+                        # Exclude emails that already have a sent reply draft
+                        if draft_repo is not None and hasattr(draft_repo, "get_by_email_id"):
+                            try:
+                                existing_draft = await draft_repo.get_by_email_id(em.id, user_id)
+                                if (
+                                    existing_draft
+                                    and str(
+                                        getattr(
+                                            existing_draft.status, "value", existing_draft.status
+                                        )
+                                    )
+                                    == "sent"
+                                ):
+                                    continue
+                            except Exception:
+                                pass
                         waiting_on_you.append(
                             {
                                 "email_id": str(em.id),
@@ -135,37 +209,25 @@ class FollowupService:
                 {
                     "type": "commitment",
                     "id": str(c.get("id", "")),
+                    "email_id": str(c.get("email_id") or ""),
                     "label": c.get("promise", ""),
                     "target": c.get("promised_to", "Recipient"),
                     "due_date": str(c.get("due_date") or "Pending"),
                 }
             )
 
-        vault = get_token_vault()
-        try:
-            res = await (
-                self.client.table("followups")
-                .select("id,user_id,email_id,recipient,subject,sent_at,due_at,resolved,created_at")
-                .eq("user_id", str(user_id))
-                .eq("resolved", False)
-                .order("due_at", desc=False)
-                .limit(limit)
-                .execute()
+        followups = await self.list_open_followups(user_id, limit=limit)
+        for row in followups:
+            waiting_on_others.append(
+                {
+                    "type": "followup",
+                    "id": str(row.get("id", "")),
+                    "email_id": str(row.get("email_id") or ""),
+                    "label": row.get("subject", "Follow-up"),
+                    "target": row.get("recipient", ""),
+                    "due_date": str(row.get("due_at") or "Pending")[:10],
+                }
             )
-            for item in res.data or []:
-                row = dict(cast(dict[str, Any], item))
-                waiting_on_others.append(
-                    {
-                        "type": "followup",
-                        "id": str(row.get("id", "")),
-                        "email_id": str(row.get("email_id") or ""),
-                        "label": vault.decrypt_field(row.get("subject")) or "Follow-up",
-                        "target": vault.decrypt_field(row.get("recipient")) or "",
-                        "due_date": str(row.get("due_at") or "Pending")[:10],
-                    }
-                )
-        except Exception as exc:
-            logger.debug("radar_followups_failed", error=str(exc))
 
         return {
             "waiting_on_you": waiting_on_you[:limit],

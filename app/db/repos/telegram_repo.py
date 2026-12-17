@@ -75,16 +75,18 @@ class TelegramRepo(BaseRepo):
         data = await self._execute_with_retry(_query)
         return TelegramLinkRow.model_validate(data[0])
 
-    async def deactivate_chat(self, chat_id: int) -> None:
+    async def deactivate_chat(self, chat_id: int, user_id: UUID | str | None = None) -> None:
         """Called when bot is blocked (HTTP 403) or user runs /disconnect."""
 
         async def _query() -> None:
-            await (
+            q = (
                 self.client.table("telegram_links")
                 .update({"is_active": False})
                 .eq("chat_id", chat_id)
-                .execute()
             )
+            if user_id is not None:
+                q = q.eq("user_id", str(user_id))
+            await q.execute()
 
         await self._execute_with_retry(_query)
 

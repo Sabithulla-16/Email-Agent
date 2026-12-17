@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import html
 import json
+import random
 import socket
 import ssl
 import subprocess
@@ -184,7 +185,12 @@ class TelegramClient:
                     ) as client:
                         resp = await client.post(url, json=payload)
                         status_code = resp.status_code
-                        data = resp.json()
+                        if status_code >= 500:
+                            resp.raise_for_status()
+                        try:
+                            data = resp.json()
+                        except ValueError:
+                            data = {"ok": False, "description": resp.text[:200]}
                 except httpx.RequestError:
                     if sys.platform == "win32":
                         status_code, data = await asyncio.to_thread(
@@ -206,13 +212,14 @@ class TelegramClient:
 
                 # Handle 429: Too Many Requests with retry-after header or JSON param
                 if status_code == 429:
-                    retry_after = data.get("parameters", {}).get("retry_after") or 5
+                    raw_ra = data.get("parameters", {}).get("retry_after") or 5
+                    retry_after = min(60.0, float(raw_ra)) + random.uniform(0.1, 0.5)
                     logger.warning(
                         "telegram_rate_limit_429",
                         retry_after=retry_after,
                         attempt=attempt,
                     )
-                    await asyncio.sleep(float(retry_after))
+                    await asyncio.sleep(retry_after)
                     continue
 
                 if not data.get("ok"):
@@ -238,12 +245,12 @@ class TelegramClient:
                 )
                 if attempt == max_retries - 1:
                     raise
-                await asyncio.sleep(1.0 * (2**attempt))
+                await asyncio.sleep(1.0 * (2**attempt) + random.uniform(0.05, 0.3))
             except httpx.RequestError as exc:
                 logger.error("telegram_network_error", error=str(exc), attempt=attempt)
                 if attempt == max_retries - 1:
                     raise
-                await asyncio.sleep(1.0 * (2**attempt))
+                await asyncio.sleep(1.0 * (2**attempt) + random.uniform(0.05, 0.3))
 
         return None
 
@@ -384,6 +391,48 @@ class TelegramClient:
                 return resp_json.get("result")
         except Exception as exc:
             logger.warning("telegram_send_voice_failed", chat_id=chat_id, error=str(exc))
+            return None
+
+    async def send_document(
+        self,
+        chat_id: int,
+        document_bytes: bytes,
+        filename: str = "export.csv",
+        caption: str | None = None,
+        mime_type: str = "text/csv",
+    ) -> dict[str, Any] | None:
+        """Send an in-memory file (e.g. CSV report) to Telegram chat via sendDocument."""
+        if not document_bytes:
+            return None
+        await self._enforce_rate_limit(chat_id)
+        url = f"{self.base_url}/sendDocument"
+        data_fields: dict[str, str] = {"chat_id": str(chat_id)}
+        if caption:
+            data_fields["caption"] = caption[:1024]
+            data_fields["parse_mode"] = "HTML"
+
+        try:
+            async with httpx.AsyncClient(
+                verify=self._ssl_ctx,
+                timeout=20.0,
+                headers={"Connection": "close"},
+            ) as client:
+                resp = await client.post(
+                    url,
+                    data=data_fields,
+                    files={"document": (filename, document_bytes, mime_type)},
+                )
+                if resp.status_code == 403:
+                    if self.telegram_repo:
+                        await self.telegram_repo.deactivate_chat(chat_id)
+                    return None
+                resp_json = resp.json()
+                if not resp_json.get("ok"):
+                    logger.error("telegram_send_document_error", data=resp_json)
+                    return None
+                return resp_json.get("result")
+        except Exception as exc:
+            logger.warning("telegram_send_document_failed", chat_id=chat_id, error=str(exc))
             return None
 
     async def get_file(self, file_id: str) -> dict[str, Any] | None:

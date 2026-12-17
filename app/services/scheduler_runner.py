@@ -129,24 +129,23 @@ async def run_direct_sync_cycle(target_user_id: str | None = None) -> dict[str, 
 
     for user in active_users:
         try:
-            # Skip disconnected users so server Groq tokens are not wasted
-            tg_link = await telegram_repo.get_link_by_user_id(user.id)
-            if not tg_link or not tg_link.is_active:
-                logger.debug("direct_sync_skipped_user_disconnected", user_id=str(user.id))
+            prefs = user.prefs or {}
+            if prefs.get("gmail_sync_enabled", True) is False:
+                logger.debug("direct_sync_skipped_disabled", user_id=str(user.id))
                 continue
 
-            # Skip users who haven't configured their personal Groq API key (/setkey) yet
-            if not (user.prefs and user.prefs.get("groq_api_key_encrypted")):
-                logger.debug("direct_sync_skipped_missing_groq_key", user_id=str(user.id))
-                continue
-
-            # 1. Sync inbox and generate reply drafts
+            # 1. Sync inbox (and run AI/drafts only if personal BYOK Groq key is configured)
             sync_res = await run_user_sync_pipeline(ctx, str(user.id))
             results.append(sync_res)
             total_new += sync_res.get("new_emails_synced", 0)
             total_drafts += sync_res.get("drafts_created", 0)
 
             # 2. Check if scheduled digest (9 AM / 3 PM / 9 PM IST) is due
+            has_groq_key = bool(prefs.get("groq_api_key_encrypted"))
+            ai_enabled = prefs.get("ai_processing_enabled", True) is not False
+            if not (has_groq_key and ai_enabled):
+                continue
+
             user_tz = user.timezone if user.timezone and user.timezone != "UTC" else "Asia/Kolkata"
             if user.next_digest_at is None:
                 next_digest = compute_next_digest_time(

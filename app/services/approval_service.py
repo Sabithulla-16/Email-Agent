@@ -1,6 +1,9 @@
 """Draft Generation, Revision Loop, and Approval State Machine."""
 
+import hashlib
 import json
+import secrets
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
@@ -12,10 +15,13 @@ import structlog
 
 from app.core.config import Settings, get_settings
 from app.core.errors import ConflictError, ExternalServiceError, NotFoundError, ValidationError
+from app.db.repos.delivery_repo import DeliveryRepo
 from app.db.repos.draft_repo import DraftRepo
 from app.db.repos.email_repo import EmailRepo
 from app.db.repos.user_repo import UserRepo
 from app.models.db import (
+    DeliveryOperationRow,
+    DeliveryStatus,
     DraftCreate,
     DraftRow,
     DraftStatus,
@@ -25,7 +31,8 @@ from app.models.db import (
 )
 from app.services.audit_service import record_audit_safe
 from app.services.auth_service import AuthService
-from app.services.gmail_client import GmailClient
+from app.services.followup_service import FollowupService
+from app.services.gmail_client import DeliveryAmbiguousError, GmailClient
 from app.services.groq_service import GroqService
 from app.services.mime_builder import build_mime_reply
 from app.services.redactor import redact_sensitive_data
@@ -43,9 +50,24 @@ VALID_TRANSITIONS: dict[DraftStatus, set[DraftStatus]] = {
         DraftStatus.EXPIRED,
     },
     DraftStatus.APPROVED: {DraftStatus.SENDING, DraftStatus.FAILED},
-    DraftStatus.SENDING: {DraftStatus.SENT, DraftStatus.FAILED},
+    DraftStatus.SENDING: {
+        DraftStatus.SENT,
+        DraftStatus.FAILED,
+        DraftStatus.UNKNOWN,
+        DraftStatus.RECONCILIATION_REQUIRED,
+    },
     DraftStatus.REVISING: {DraftStatus.PENDING_APPROVAL, DraftStatus.FAILED},
     DraftStatus.FAILED: {DraftStatus.SENDING, DraftStatus.REJECTED},
+    DraftStatus.UNKNOWN: {
+        DraftStatus.SENT,
+        DraftStatus.FAILED,
+        DraftStatus.RECONCILIATION_REQUIRED,
+    },
+    DraftStatus.RECONCILIATION_REQUIRED: {
+        DraftStatus.SENT,
+        DraftStatus.FAILED,
+        DraftStatus.SENDING,
+    },
     DraftStatus.SENT: set(),
     DraftStatus.REJECTED: set(),
     DraftStatus.EXPIRED: set(),
@@ -99,6 +121,7 @@ class ApprovalService:
         auth_service: AuthService,
         settings: Settings | None = None,
         groq_service: GroqService | None = None,
+        delivery_repo: DeliveryRepo | None = None,
     ) -> None:
         self.draft_repo = draft_repo
         self.email_repo = email_repo
@@ -107,6 +130,7 @@ class ApprovalService:
         self.settings = settings or get_settings()
         self.groq_service = groq_service or GroqService(settings=self.settings)
         self.groq_client = self.groq_service.client
+        self.delivery_repo = delivery_repo
 
     # -------------------------------------------------------------------------
     # State Transition Enforcer
@@ -133,6 +157,7 @@ class ApprovalService:
             to_status=to_status.value,
             failure_reason=failure_reason,
             sent_gmail_msg_id=sent_gmail_msg_id,
+            user_id=draft.user_id,
         )
         logger.info(
             "draft_status_transitioned",
@@ -398,8 +423,24 @@ class ApprovalService:
     # Approval & Sending Execution
     # -------------------------------------------------------------------------
     async def approve_and_send(self, draft_id: UUID | str, user_id: UUID | str) -> DraftRow:
-        """Approve draft and execute sending via Gmail with strict idempotency."""
+        """Approve draft and execute sending via Gmail with persistent delivery ledger."""
         draft = await self._get_user_draft(draft_id, user_id)
+
+        # Prevent duplicate or ambiguous concurrent sends
+        if self.delivery_repo is not None:
+            existing_op = await self.delivery_repo.get_latest_by_draft_id(draft.id, user_id)
+            if existing_op is not None:
+                if existing_op.status == DeliveryStatus.SENT:
+                    return draft
+                if existing_op.status in (
+                    DeliveryStatus.SENDING,
+                    DeliveryStatus.UNKNOWN,
+                    DeliveryStatus.RECONCILIATION_REQUIRED,
+                ):
+                    raise ConflictError(
+                        f"Delivery operation {existing_op.operation_id} is in state "
+                        f"'{existing_op.status.value}'; reconciliation required before retry."
+                    )
 
         # 1. Transition PENDING_APPROVAL -> APPROVED
         approved_draft = await self.transition(draft, DraftStatus.APPROVED)
@@ -443,7 +484,7 @@ class ApprovalService:
             raise NotFoundError("Draft version body not found")
         latest_version = versions[-1]
 
-        # 3. Build RFC 2822 MIME reply/message
+        # 3. Build RFC 2822 MIME reply/message and persist operation BEFORE sending
         reply_to_target, _, _ = resolve_reply_recipient(email)
         is_composed = "COMPOSED" in (email.labels or [])
         is_reply = not is_composed
@@ -459,15 +500,55 @@ class ApprovalService:
             idempotency_key=draft.idempotency_key,
             is_reply=is_reply,
         )
+        mime_hash = hashlib.sha256(raw_b64.encode("ascii")).hexdigest()
+        operation_id = f"op_{secrets.token_hex(16)}"
 
-        # 4. Send via Gmail API
+        op_row: DeliveryOperationRow | None = None
+        if self.delivery_repo is not None:
+            op_row = await self.delivery_repo.create_operation(
+                operation_id=operation_id,
+                user_id=user_id,
+                draft_id=draft.id,
+                idempotency_key=draft.idempotency_key,
+                mime_payload_hash=mime_hash,
+                recipient=reply_to_target,
+                subject=email.subject or "",
+                thread_id=thread_id,
+                status=DeliveryStatus.SENDING,
+                attempt_count=1,
+            )
+            await self.delivery_repo.record_attempt(
+                delivery_operation_id=op_row.id,
+                user_id=user_id,
+                attempt_number=1,
+                outcome="sending",
+            )
+
+        # 4. Send via Gmail API with ambiguity detection & Sent-message reconciliation
+        started = time.monotonic()
         try:
             token = await self.auth_service.get_valid_access_token(user_id)
             client = GmailClient(access_token=token)
             send_resp = await client.send_raw_message(raw_b64=raw_b64, thread_id=thread_id)
             sent_msg_id = send_resp.get("id")
+            duration_ms = int((time.monotonic() - started) * 1000)
 
-            # 5. Transition SENDING -> SENT
+            if self.delivery_repo is not None and op_row is not None:
+                await self.delivery_repo.update_operation_status(
+                    operation_id,
+                    user_id,
+                    status=DeliveryStatus.SENT,
+                    sent_gmail_msg_id=sent_msg_id,
+                )
+                await self.delivery_repo.record_attempt(
+                    delivery_operation_id=op_row.id,
+                    user_id=user_id,
+                    attempt_number=1,
+                    outcome="sent",
+                    gmail_msg_id=sent_msg_id,
+                    duration_ms=duration_ms,
+                )
+
             sent_draft = await self.transition(
                 sending_draft,
                 DraftStatus.SENT,
@@ -479,18 +560,248 @@ class ApprovalService:
                 entity="draft",
                 entity_id=str(draft.id),
                 user_id=user_id,
-                meta={"gmail_msg_id": sent_msg_id},
+                meta={"gmail_msg_id": sent_msg_id, "operation_id": operation_id},
+            )
+            await self._track_sent_followups(
+                user_id=user_id,
+                email_id=email.id,
+                recipient=reply_to_target,
+                subject=email.subject or "",
+                body=latest_version.body,
             )
             return sent_draft
+        except DeliveryAmbiguousError as exc:
+            duration_ms = int((time.monotonic() - started) * 1000)
+            logger.warning(
+                "draft_send_outcome_ambiguous",
+                draft_id=str(draft.id),
+                operation_id=operation_id,
+                error=str(exc),
+            )
+            if self.delivery_repo is not None and op_row is not None:
+                await self.delivery_repo.update_operation_status(
+                    operation_id,
+                    user_id,
+                    status=DeliveryStatus.UNKNOWN,
+                    failure_reason=str(exc),
+                )
+                await self.delivery_repo.record_attempt(
+                    delivery_operation_id=op_row.id,
+                    user_id=user_id,
+                    attempt_number=1,
+                    outcome="unknown",
+                    error_code="ambiguous_timeout_or_5xx",
+                    error_detail=str(exc),
+                    duration_ms=duration_ms,
+                )
+
+            # Attempt immediate Sent-message reconciliation before giving up
+            reconciled_msg_id: str | None = None
+            try:
+                token = await self.auth_service.get_valid_access_token(user_id)
+                reconcile_client = GmailClient(access_token=token)
+                reconciled_msg_id = await reconcile_client.find_sent_message(
+                    idempotency_key=draft.idempotency_key,
+                    recipient=reply_to_target,
+                    thread_id=thread_id,
+                )
+            except Exception as rec_exc:
+                logger.warning(
+                    "draft_reconcile_failed",
+                    draft_id=str(draft.id),
+                    operation_id=operation_id,
+                    error=str(rec_exc),
+                )
+
+            if reconciled_msg_id:
+                if self.delivery_repo is not None and op_row is not None:
+                    await self.delivery_repo.update_operation_status(
+                        operation_id,
+                        user_id,
+                        status=DeliveryStatus.SENT,
+                        sent_gmail_msg_id=reconciled_msg_id,
+                    )
+                    await self.delivery_repo.record_attempt(
+                        delivery_operation_id=op_row.id,
+                        user_id=user_id,
+                        attempt_number=2,
+                        outcome="reconciled_sent",
+                        gmail_msg_id=reconciled_msg_id,
+                    )
+                sent_draft = await self.transition(
+                    sending_draft,
+                    DraftStatus.SENT,
+                    sent_gmail_msg_id=reconciled_msg_id,
+                )
+                await record_audit_safe(
+                    client=self.draft_repo.client,
+                    action="draft_sent_reconciled",
+                    entity="draft",
+                    entity_id=str(draft.id),
+                    user_id=user_id,
+                    meta={"gmail_msg_id": reconciled_msg_id, "operation_id": operation_id},
+                )
+                await self._track_sent_followups(
+                    user_id=user_id,
+                    email_id=email.id,
+                    recipient=reply_to_target,
+                    subject=email.subject or "",
+                    body=latest_version.body,
+                )
+                return sent_draft
+
+            # Outcome remains unconfirmed: mark reconciliation_required, NEVER auto-retry
+            if self.delivery_repo is not None and op_row is not None:
+                await self.delivery_repo.update_operation_status(
+                    operation_id,
+                    user_id,
+                    status=DeliveryStatus.RECONCILIATION_REQUIRED,
+                    failure_reason=str(exc),
+                )
+                await self.delivery_repo.record_attempt(
+                    delivery_operation_id=op_row.id,
+                    user_id=user_id,
+                    attempt_number=2,
+                    outcome="reconciled_not_found",
+                    error_detail=str(exc),
+                )
+            await self.transition(
+                sending_draft,
+                DraftStatus.RECONCILIATION_REQUIRED,
+                failure_reason=str(exc),
+            )
+            raise
         except Exception as exc:
+            duration_ms = int((time.monotonic() - started) * 1000)
             logger.error("draft_send_execution_failed", draft_id=str(draft.id), error=str(exc))
-            # Transition SENDING -> FAILED
+            if self.delivery_repo is not None and op_row is not None:
+                await self.delivery_repo.update_operation_status(
+                    operation_id,
+                    user_id,
+                    status=DeliveryStatus.FAILED,
+                    failure_reason=str(exc),
+                )
+                await self.delivery_repo.record_attempt(
+                    delivery_operation_id=op_row.id,
+                    user_id=user_id,
+                    attempt_number=1,
+                    outcome="failed",
+                    error_detail=str(exc),
+                    duration_ms=duration_ms,
+                )
             await self.transition(
                 sending_draft,
                 DraftStatus.FAILED,
                 failure_reason=str(exc),
             )
             raise
+
+    async def _track_sent_followups(
+        self,
+        *,
+        user_id: UUID | str,
+        email_id: UUID | str | None,
+        recipient: str,
+        subject: str,
+        body: str,
+    ) -> None:
+        """Best-effort commitment detection and follow-up registration after send."""
+        try:
+            followup_svc = FollowupService(client=self.draft_repo.client)
+            for promise in followup_svc.detect_commitments(body):
+                await followup_svc.register_commitment(
+                    user_id=user_id,
+                    email_id=email_id,
+                    promise_text=promise,
+                )
+            await followup_svc.register_followup(
+                user_id=user_id,
+                email_id=email_id,
+                recipient=recipient,
+                subject=subject,
+            )
+        except Exception as exc:
+            logger.warning("sent_followup_tracking_failed", error=str(exc))
+
+    async def reconcile_delivery(
+        self,
+        draft_id: UUID | str,
+        user_id: UUID | str,
+    ) -> DraftRow:
+        """Manually reconcile an unresolved/unknown draft delivery against Gmail Sent."""
+        draft = await self._get_user_draft(draft_id, user_id)
+        if draft.status == DraftStatus.SENT:
+            return draft
+        if draft.status not in (
+            DraftStatus.SENDING,
+            DraftStatus.UNKNOWN,
+            DraftStatus.RECONCILIATION_REQUIRED,
+        ):
+            raise ConflictError(
+                f"Draft {draft.id} is in status '{draft.status.value}' "
+                "and does not need reconciliation."
+            )
+
+        email = await self.email_repo.get_by_id(draft.email_id, user_id)
+        recipient = resolve_reply_recipient(email)[0] if email else None
+        thread_id = email.thread_id if email else None
+
+        token = await self.auth_service.get_valid_access_token(user_id)
+        client = GmailClient(access_token=token)
+        found_msg_id = await client.find_sent_message(
+            idempotency_key=draft.idempotency_key,
+            recipient=recipient,
+            thread_id=thread_id,
+        )
+
+        op_row = (
+            await self.delivery_repo.get_latest_by_draft_id(draft.id, user_id)
+            if self.delivery_repo is not None
+            else None
+        )
+        next_attempt = (op_row.attempt_count + 1) if op_row else 1
+
+        if found_msg_id:
+            if self.delivery_repo is not None and op_row is not None:
+                await self.delivery_repo.update_operation_status(
+                    op_row.operation_id,
+                    user_id,
+                    status=DeliveryStatus.SENT,
+                    sent_gmail_msg_id=found_msg_id,
+                    attempt_count=next_attempt,
+                )
+                await self.delivery_repo.record_attempt(
+                    delivery_operation_id=op_row.id,
+                    user_id=user_id,
+                    attempt_number=next_attempt,
+                    outcome="reconciled_sent",
+                    gmail_msg_id=found_msg_id,
+                )
+            return await self.transition(
+                draft,
+                DraftStatus.SENT,
+                sent_gmail_msg_id=found_msg_id,
+            )
+
+        if self.delivery_repo is not None and op_row is not None:
+            await self.delivery_repo.update_operation_status(
+                op_row.operation_id,
+                user_id,
+                status=DeliveryStatus.FAILED,
+                failure_reason="Not found in Gmail Sent during manual reconciliation",
+                attempt_count=next_attempt,
+            )
+            await self.delivery_repo.record_attempt(
+                delivery_operation_id=op_row.id,
+                user_id=user_id,
+                attempt_number=next_attempt,
+                outcome="reconciled_not_found",
+            )
+        return await self.transition(
+            draft,
+            DraftStatus.FAILED,
+            failure_reason="Confirmed not sent in Gmail Sent during manual reconciliation",
+        )
 
     # -------------------------------------------------------------------------
     # Rejection

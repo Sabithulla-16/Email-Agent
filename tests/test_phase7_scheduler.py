@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import UTC, datetime, time, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -318,6 +319,13 @@ async def test_run_user_sync_pipeline():
     notif_svc = MagicMock()
     notif_svc.notify_new_draft = AsyncMock(return_value={"status": "delivered"})
 
+    user_repo = MagicMock()
+    user_repo.get_by_id = AsyncMock(
+        return_value=SimpleNamespace(id=user_id, prefs={"groq_api_key_encrypted": "enc:v1:abc"})
+    )
+    auth_svc = MagicMock()
+    auth_svc.get_user_groq_api_key = AsyncMock(return_value="gsk_test_user_key")
+
     ctx = {
         "sync_service": sync_svc,
         "email_repo": email_repo,
@@ -325,6 +333,8 @@ async def test_run_user_sync_pipeline():
         "approval_service": approval_svc,
         "notification_service": notif_svc,
         "draft_repo": draft_repo,
+        "user_repo": user_repo,
+        "auth_service": auth_svc,
     }
 
     res = await run_user_sync_pipeline(ctx, str(user_id))
@@ -332,7 +342,9 @@ async def test_run_user_sync_pipeline():
     assert res["new_emails_synced"] == 1
     assert res["emails_analyzed"] == 1
     assert res["drafts_created"] == 1
-    approval_svc.generate_draft_for_email.assert_awaited_once_with(email1.id, str(user_id))
+    approval_svc.generate_draft_for_email.assert_awaited_once_with(
+        email1.id, str(user_id), api_key="gsk_test_user_key"
+    )
     notif_svc.notify_new_draft.assert_awaited_once()
 
 

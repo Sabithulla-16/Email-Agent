@@ -246,6 +246,14 @@ def validate_startup_config(settings: Settings) -> None:
             "TOKEN_ENCRYPTION_KEY: Must be a unique 32-byte key (not a placeholder/default)."
         )
 
+    # 2b. TOKEN_INDEX_KEY (optional, but if set must be >=32 bytes and non-weak)
+    if settings.TOKEN_INDEX_KEY is not None:
+        idx_sec = settings.TOKEN_INDEX_KEY.get_secret_value()
+        if idx_sec and _is_weak_secret(idx_sec, min_len=32):
+            errors.append(
+                "TOKEN_INDEX_KEY: Must be at least 32 characters and not a placeholder/default."
+            )
+
     # 3. SUPABASE_URL & SUPABASE_SECRET_KEY
     if (
         not settings.SUPABASE_URL

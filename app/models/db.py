@@ -41,9 +41,20 @@ class DraftStatus(StrEnum):
     SENDING = "sending"
     SENT = "sent"
     FAILED = "failed"
+    UNKNOWN = "unknown"
+    RECONCILIATION_REQUIRED = "reconciliation_required"
     REJECTED = "rejected"
     REVISING = "revising"
     EXPIRED = "expired"
+
+
+class DeliveryStatus(StrEnum):
+    PENDING = "pending"
+    SENDING = "sending"
+    SENT = "sent"
+    FAILED = "failed"
+    UNKNOWN = "unknown"
+    RECONCILIATION_REQUIRED = "reconciliation_required"
 
 
 class DraftVersionSource(StrEnum):
@@ -372,6 +383,41 @@ class PendingInteractionRow(BaseModel):
     draft_id: UUID
     type: str
     expires_at: datetime
+    created_at: datetime
+
+
+class DeliveryOperationRow(BaseModel):
+    model_config = ConfigDict(from_attributes=True, extra="ignore")
+    id: UUID
+    operation_id: str
+    user_id: UUID
+    draft_id: UUID | None = None
+    scheduled_email_id: UUID | None = None
+    idempotency_key: str
+    mime_payload_hash: str
+    recipient: str
+    subject: str = ""
+    thread_id: str | None = None
+    status: DeliveryStatus = DeliveryStatus.PENDING
+    sent_gmail_msg_id: str | None = None
+    failure_reason: str | None = None
+    attempt_count: int = 0
+    last_attempt_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class DeliveryAttemptRow(BaseModel):
+    model_config = ConfigDict(from_attributes=True, extra="ignore")
+    id: UUID
+    delivery_operation_id: UUID
+    user_id: UUID
+    attempt_number: int
+    outcome: str
+    gmail_msg_id: str | None = None
+    error_code: str | None = None
+    error_detail: str | None = None
+    duration_ms: int | None = None
     created_at: datetime
 
 

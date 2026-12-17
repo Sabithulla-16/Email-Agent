@@ -1032,24 +1032,24 @@ def _nav_header(tg_url: str, active: str = "home") -> str:
         '    <header class="nav-bar">\n'
         '      <a class="brand" href="/">\n'
         '        <img src="/logo.svg" alt="Email Agent logo" width="32" height="32">\n'
-        '        <span>Email Agent</span>\n'
-        '      </a>\n'
+        "        <span>Email Agent</span>\n"
+        "      </a>\n"
         '      <nav class="nav-center" aria-label="Primary Navigation">\n'
         f'        <a class="nav-link" href="{prefix}#features">Features</a>\n'
         f'        <a class="nav-link" href="{prefix}#how-it-works">How It Works</a>\n'
         f'        <a class="nav-link" href="{prefix}#security">Security</a>\n'
         f'        <a class="nav-link" href="{prefix}#faq">FAQ</a>\n'
-        '      </nav>\n'
+        "      </nav>\n"
         '      <div class="nav-right">\n'
         f'        <a class="{priv_cls}" href="/privacy">Privacy</a>\n'
         f'        <a class="{terms_cls}" href="/terms">Terms</a>\n'
         f'        <a class="btn-primary" href="{tg_url}" target="_blank" '
         'rel="noopener noreferrer">Open Telegram</a>\n'
-        '      </div>\n'
+        "      </div>\n"
         '      <details class="mobile-menu">\n'
         '        <summary aria-label="Toggle Menu">\n'
         '          <span class="material-symbols-outlined">menu</span>\n'
-        '        </summary>\n'
+        "        </summary>\n"
         '        <nav class="mobile-drawer" aria-label="Mobile Navigation">\n'
         f'          <a href="{prefix}#features">Features</a>\n'
         f'          <a href="{prefix}#how-it-works">How It Works</a>\n'
@@ -1060,10 +1060,10 @@ def _nav_header(tg_url: str, active: str = "home") -> str:
         '          <a href="/terms">Terms of Service</a>\n'
         f'          <a class="btn-primary" href="{tg_url}" target="_blank" '
         'rel="noopener noreferrer">Open Telegram</a>\n'
-        '        </nav>\n'
-        '      </details>\n'
-        '    </header>\n'
-        '  </div>'
+        "        </nav>\n"
+        "      </details>\n"
+        "    </header>\n"
+        "  </div>"
     )
 
 
@@ -1073,18 +1073,18 @@ def _footer(tg_url: str, support_email: str, active: str = "home") -> str:
     priv_cls = ' class="active"' if active == "privacy" else ""
     terms_cls = ' class="active"' if active == "terms" else ""
     return (
-        '  <footer>\n'
+        "  <footer>\n"
         '    <div class="footer-inner">\n'
         '      <div class="footer-brand">\n'
         '        <a class="brand" href="/">\n'
         '          <img src="/logo.svg" alt="Email Agent logo" width="28" height="28">\n'
-        '          <span>Email Agent</span>\n'
-        '        </a>\n'
+        "          <span>Email Agent</span>\n"
+        "        </a>\n"
         '        <p class="footer-copy">\n'
-        '          &copy; 2026 Email Agent. AI-powered personal email assistant connecting '
-        'Gmail with Telegram.\n'
-        '        </p>\n'
-        '      </div>\n'
+        "          &copy; 2026 Email Agent. AI-powered personal email assistant connecting "
+        "Gmail with Telegram.\n"
+        "        </p>\n"
+        "      </div>\n"
         '      <nav class="footer-nav" aria-label="Footer Navigation">\n'
         f'        <a href="{prefix}#features">Features</a>\n'
         f'        <a href="{prefix}#security">Security</a>\n'
@@ -1092,9 +1092,9 @@ def _footer(tg_url: str, support_email: str, active: str = "home") -> str:
         f'        <a href="/terms"{terms_cls}>Terms of Service</a>\n'
         f'        <a href="{tg_url}" target="_blank" rel="noopener noreferrer">Telegram Bot</a>\n'
         f'        <a href="mailto:{esc_email}">{esc_email}</a>\n'
-        '      </nav>\n'
-        '    </div>\n'
-        '  </footer>'
+        "      </nav>\n"
+        "    </div>\n"
+        "  </footer>"
     )
 
 

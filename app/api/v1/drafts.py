@@ -17,6 +17,7 @@ from app.api.deps import (
 from app.core.config import get_settings
 from app.core.errors import NotFoundError
 from app.core.rate_limit import check_rate_limit, rate_limit_draft
+from app.db.repos.delivery_repo import DeliveryRepo
 from app.db.repos.draft_repo import DraftRepo
 from app.db.repos.email_repo import EmailRepo
 from app.db.repos.user_repo import UserRepo
@@ -43,6 +44,7 @@ def get_approval_service(
         email_repo=email_repo,
         user_repo=user_repo,
         auth_service=auth_service,
+        delivery_repo=DeliveryRepo(draft_repo.client),
     )
 
 
@@ -54,14 +56,14 @@ class DraftGenerateRequest(BaseModel):
 
 
 class DraftReviseRequest(BaseModel):
-    instruction: str = Field(..., min_length=1, description="Revision instruction")
+    instruction: str = Field(..., min_length=1, max_length=2000, description="Revision instruction")
     tone: str | None = Field(
         None, description="Optional tone preset: shorter, formal, friendly, firm"
     )
 
 
 class DraftEditRequest(BaseModel):
-    body: str = Field(..., min_length=1, description="Updated draft body text")
+    body: str = Field(..., min_length=1, max_length=50000, description="Updated draft body text")
 
 
 class DraftDetailResponse(BaseModel):
@@ -153,6 +155,23 @@ async def approve_draft(
 ) -> DraftRow:
     """Explicitly approve a draft and send it via Gmail."""
     return await approval_service.approve_and_send(
+        draft_id=draft_id,
+        user_id=current_user.id,
+    )
+
+
+@router.post(
+    "/{draft_id}/reconcile",
+    response_model=DraftRow,
+    dependencies=[Depends(verify_csrf)],
+)
+async def reconcile_draft_delivery(
+    draft_id: UUID,
+    current_user: Annotated[UserRow, Depends(get_current_user)],
+    approval_service: Annotated[ApprovalService, Depends(get_approval_service)],
+) -> DraftRow:
+    """Manually reconcile an ambiguous/unresolved draft delivery against Gmail Sent."""
+    return await approval_service.reconcile_delivery(
         draft_id=draft_id,
         user_id=current_user.id,
     )

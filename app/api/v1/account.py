@@ -7,7 +7,7 @@ from uuid import UUID
 
 import httpx
 import structlog
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
 from app.api.deps import (
     get_auth_service,
@@ -15,6 +15,7 @@ from app.api.deps import (
     get_user_repo,
     verify_csrf,
 )
+from app.core.config import Settings, get_settings
 from app.core.rate_limit import rate_limit_export
 from app.db.client import get_supabase
 from app.db.repos.email_repo import EmailRepo
@@ -116,16 +117,31 @@ async def delete_user_account_data(
 @router.get("/export")
 async def export_account_data(
     current_user: Annotated[UserRow, Depends(get_current_user)],
-) -> dict[str, Any]:
-    """Export only the authenticated user's own data as JSON."""
+    format: Annotated[str, Query(pattern="^(json|csv)$")] = "json",
+) -> Any:
+    """Export the authenticated user's own data as JSON (default) or lightweight CSV."""
     uid = str(current_user.id)
     await rate_limit_export(uid)
     client = get_supabase()
+
+    if format == "csv":
+        from app.services.export_service import build_user_export_csv
+
+        csv_bytes, _, _ = await build_user_export_csv(client, uid)
+        return Response(
+            content=csv_bytes,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="email_report.csv"'},
+        )
+
     email_repo = EmailRepo(client)
 
     emails_res = (
         await client.table("emails")
-        .select("id,gmail_msg_id,thread_id,sender,sender_email,subject,received_at,labels")
+        .select(
+            "id,gmail_msg_id,thread_id,sender,sender_email,reply_to,subject,"
+            "snippet,body_clean,list_unsubscribe,received_at,labels,pruned"
+        )
         .eq("user_id", uid)
         .order("received_at", desc=True)
         .limit(500)
@@ -154,6 +170,40 @@ async def export_account_data(
         .eq("user_id", uid)
         .execute()
     )
+    notif_prefs_res = (
+        await client.table("notification_prefs")
+        .select("channel,quiet_start,quiet_end,minimal_mode,snoozed_until,digest_enabled")
+        .eq("user_id", uid)
+        .execute()
+    )
+    scheduled_res = (
+        await client.table("scheduled_emails")
+        .select("id,scheduled_at,status,sent_gmail_msg_id,created_at")
+        .eq("user_id", uid)
+        .limit(500)
+        .execute()
+    )
+    tasks_res = (
+        await client.table("tasks")
+        .select("id,title,due_date,status,created_at")
+        .eq("user_id", uid)
+        .limit(500)
+        .execute()
+    )
+    reminders_res = (
+        await client.table("reminders")
+        .select("id,remind_at,note,triggered,created_at")
+        .eq("user_id", uid)
+        .limit(500)
+        .execute()
+    )
+    followups_res = (
+        await client.table("followups")
+        .select("id,recipient,subject,due_at,resolved,created_at")
+        .eq("user_id", uid)
+        .limit(500)
+        .execute()
+    )
 
     payload: dict[str, Any] = {
         "exported_at": datetime.now(UTC).isoformat(),
@@ -170,6 +220,11 @@ async def export_account_data(
         "drafts": drafts_res.data or [],
         "rules": rules_res.data or [],
         "telegram_links": tg_res.data or [],
+        "notification_prefs": notif_prefs_res.data or [],
+        "scheduled_emails": scheduled_res.data or [],
+        "tasks": tasks_res.data or [],
+        "reminders": reminders_res.data or [],
+        "followups": followups_res.data or [],
     }
 
     while (
@@ -193,13 +248,21 @@ async def export_account_data(
 
 @router.delete("", status_code=status.HTTP_200_OK, dependencies=[Depends(verify_csrf)])
 async def delete_account(
+    response: Response,
     current_user: Annotated[UserRow, Depends(get_current_user)],
     user_repo: Annotated[UserRepo, Depends(get_user_repo)],
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> dict[str, Any]:
     """Permanently delete the authenticated user's account and revoke Google OAuth."""
-    return await delete_user_account_data(
+    res = await delete_user_account_data(
         user_id=current_user.id,
         user_repo=user_repo,
         auth_service=auth_service,
     )
+    is_secure = settings.ENVIRONMENT in ("staging", "production")
+    response.delete_cookie(
+        "session_token", path="/", httponly=True, secure=is_secure, samesite="lax"
+    )
+    response.delete_cookie("csrf_token", path="/", httponly=False, secure=is_secure, samesite="lax")
+    return res

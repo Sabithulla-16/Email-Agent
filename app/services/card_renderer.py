@@ -92,8 +92,7 @@ def render_card(card: TelegramCard) -> tuple[str, dict[str, Any] | None]:
 
     if card.fields:
         field_lines = [
-            f"<b>{escape_html(clip_text(f.label, 48))}:</b> "
-            f"{escape_html(clip_text(f.value, 200))}"
+            f"<b>{escape_html(clip_text(f.label, 48))}:</b> {escape_html(clip_text(f.value, 200))}"
             for f in card.fields[:6]
         ]
         parts.append("\n".join(field_lines))

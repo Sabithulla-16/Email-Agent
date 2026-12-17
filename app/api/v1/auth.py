@@ -37,7 +37,9 @@ async def google_auth_start(
 ) -> Any:
     """Initiate Google OAuth 2.0 PKCE flow (supports Telegram bot linking via signed link_token)."""
     verifier, challenge = auth_service.generate_pkce_pair()
-    verified_chat_id = auth_service.verify_telegram_link_token(link_token) if link_token else None
+    verified_chat_id = (
+        await auth_service.consume_telegram_link_token(link_token) if link_token else None
+    )
     msg_id = await get_start_message_id(verified_chat_id) if verified_chat_id else None
     if verified_chat_id and msg_id:
         client_state = f"tg_{verified_chat_id}_{msg_id}"
@@ -54,7 +56,7 @@ async def google_auth_start(
     # Store code_verifier in short-lived HttpOnly cookie (10 min)
     cookie_kwargs = {
         "httponly": True,
-        "secure": settings.is_production,
+        "secure": settings.ENVIRONMENT in ("staging", "production"),
         "samesite": "lax",
         "max_age": 600,
         "path": "/",
@@ -84,8 +86,8 @@ async def google_auth_callback(
     oauth_verifier: Annotated[str | None, Cookie()] = None,
 ) -> Any:
     """Complete Google OAuth callback, establish session, and link Telegram if requested."""
-    # Validate signed HMAC state and require browser-bound oauth_verifier HttpOnly cookie
-    client_state, _state_verifier = auth_service.verify_signed_state(state)
+    # Validate signed HMAC state, consume one-time nonce, and require oauth_verifier cookie
+    client_state, _state_verifier = await auth_service.consume_signed_state(state)
     if not oauth_verifier:
         raise ValidationError(
             "Missing OAuth PKCE verifier cookie. Please restart sign-in in the same browser."
@@ -130,48 +132,53 @@ async def google_auth_callback(
                 await telegram_repo.link_chat(user_id=user.id, chat_id=tg_chat_id)
                 tg_client = TelegramClient(telegram_repo=telegram_repo, settings=settings)
 
-            # Delete the previous "Connect Gmail" message to keep chat pristine
-            if msg_to_delete:
-                await tg_client.delete_message(chat_id=tg_chat_id, message_id=msg_to_delete)
+                # Delete the previous "Connect Gmail" message to keep chat pristine
+                if msg_to_delete:
+                    await tg_client.delete_message(chat_id=tg_chat_id, message_id=msg_to_delete)
 
-            has_groq_key = bool(user.prefs and user.prefs.get("groq_api_key_encrypted"))
-            if not has_groq_key:
-                welcome_text = (
-                    f"✦ <b>Gmail Connected Successfully!</b>\n\n"
-                    f"Account: <code>{user.email}</code>\n"
-                    f"User: <b>{user.name}</b>\n\n"
-                    f"▸ <b>Final Step: Set your Groq API Key</b>\n"
-                    f"To enable AI email triage, summaries, and reply drafts on your own quota, "
-                    f"enter your Groq API key:\n\n"
-                    f"<code>/setkey gsk_your_key_here</code>\n\n"
-                    f"<i>(Don't have one? Get a free key at https://console.groq.com/keys)</i>\n"
-                    f"<i>Your key is encrypted with AES-256 and your message is deleted "
-                    f"immediately for security.</i>"
-                )
-            else:
-                welcome_text = (
-                    f"✦ <b>Gmail Connected!</b>\n\n"
-                    f"Account: <code>{user.email}</code>\n"
-                    f"User: <b>{user.name}</b>\n\n"
-                    f"You're all set! Use /pending to see any email drafts awaiting approval."
-                )
+                esc_tg_email = html.escape(user.email or "")
+                esc_tg_name = html.escape(user.name or "")
+                has_groq_key = bool(user.prefs and user.prefs.get("groq_api_key_encrypted"))
+                if not has_groq_key:
+                    welcome_text = (
+                        f"✦ <b>Gmail Connected Successfully!</b>\n\n"
+                        f"Account: <code>{esc_tg_email}</code>\n"
+                        f"User: <b>{esc_tg_name}</b>\n\n"
+                        f"▸ <b>Final Step: Set your Groq API Key</b>\n"
+                        f"To enable AI triage, summaries, and reply drafts on your own quota, "
+                        f"enter your Groq API key:\n\n"
+                        f"<code>/setkey gsk_your_key_here</code>\n\n"
+                        f"<i>(Don't have one? Get a free key at https://console.groq.com/keys)</i>\n"
+                        f"<i>Your key is encrypted with AES-256 and your message is deleted "
+                        f"immediately for security.</i>"
+                    )
+                else:
+                    welcome_text = (
+                        f"✦ <b>Gmail Connected!</b>\n\n"
+                        f"Account: <code>{esc_tg_email}</code>\n"
+                        f"User: <b>{esc_tg_name}</b>\n\n"
+                        f"You're all set! Use /pending to see any email drafts awaiting approval."
+                    )
 
-            await tg_client.send_message(
-                chat_id=tg_chat_id,
-                text=welcome_text,
-            )
-            logger.info("telegram_chat_linked_via_oauth", user_id=str(user.id), chat_id=tg_chat_id)
+                await tg_client.send_message(
+                    chat_id=tg_chat_id,
+                    text=welcome_text,
+                )
+                logger.info(
+                    "telegram_chat_linked_via_oauth", user_id=str(user.id), chat_id=tg_chat_id
+                )
         except Exception as exc:
             logger.warning("failed_to_link_telegram_chat", error=str(exc))
 
     csrf_token = auth_service.generate_csrf_token()
 
     def _set_auth_cookies(resp: Response) -> None:
+        is_secure = settings.ENVIRONMENT in ("staging", "production")
         resp.set_cookie(
             key="session_token",
             value=raw_session_token,
             httponly=True,
-            secure=settings.is_production,
+            secure=is_secure,
             samesite="lax",
             max_age=14 * 86400,
             path="/",
@@ -180,12 +187,14 @@ async def google_auth_callback(
             key="csrf_token",
             value=csrf_token,
             httponly=False,
-            secure=settings.is_production,
+            secure=is_secure,
             samesite="lax",
             max_age=14 * 86400,
             path="/",
         )
-        resp.delete_cookie("oauth_verifier", path="/")
+        resp.delete_cookie(
+            "oauth_verifier", path="/", httponly=True, secure=is_secure, samesite="lax"
+        )
 
     # 1. Telegram OAuth flow: Return hardened, Impeccable-crafted HTML success screen
     if client_state and client_state.startswith("tg_"):
@@ -462,16 +471,29 @@ class UserPreferencesUpdate(BaseModel):
 
 @router.post("/auth/logout", dependencies=[Depends(verify_csrf)])
 async def logout(
+    request: Request,
     response: Response,
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
+    settings: Annotated[Settings, Depends(get_settings)],
     session_token: Annotated[str | None, Cookie()] = None,
 ) -> dict[str, str]:
     """Revoke active user session and clear session cookies."""
-    if session_token:
-        await auth_service.logout_session(session_token)
+    token_to_revoke = session_token
+    if not token_to_revoke:
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            token_to_revoke = auth_header[7:].strip()
+        elif request.headers.get("x-session-token"):
+            token_to_revoke = request.headers.get("x-session-token", "").strip()
 
-    response.delete_cookie("session_token", path="/")
-    response.delete_cookie("csrf_token", path="/")
+    if token_to_revoke:
+        await auth_service.logout_session(token_to_revoke)
+
+    is_secure = settings.ENVIRONMENT in ("staging", "production")
+    response.delete_cookie(
+        "session_token", path="/", httponly=True, secure=is_secure, samesite="lax"
+    )
+    response.delete_cookie("csrf_token", path="/", httponly=False, secure=is_secure, samesite="lax")
     return {"status": "logged_out"}
 
 
@@ -566,9 +588,20 @@ async def delete_me(
     response: Response,
     current_user: Annotated[UserRow, Depends(get_current_user)],
     user_repo: Annotated[UserRepo, Depends(get_user_repo)],
+    auth_service: Annotated[AuthService, Depends(get_auth_service)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> dict[str, str]:
-    """Complete data deletion ('Delete my data'): deletes all user data and audit logs deletion."""
-    await user_repo.delete_user_data(current_user.id)
-    response.delete_cookie("session_token", path="/")
-    response.delete_cookie("csrf_token", path="/")
+    """Complete data deletion ('Delete my data'): revokes OAuth, purges Redis & all user data."""
+    from app.api.v1.account import delete_user_account_data
+
+    await delete_user_account_data(
+        user_id=current_user.id,
+        user_repo=user_repo,
+        auth_service=auth_service,
+    )
+    is_secure = settings.ENVIRONMENT in ("staging", "production")
+    response.delete_cookie(
+        "session_token", path="/", httponly=True, secure=is_secure, samesite="lax"
+    )
+    response.delete_cookie("csrf_token", path="/", httponly=False, secure=is_secure, samesite="lax")
     return {"status": "user_data_deleted"}

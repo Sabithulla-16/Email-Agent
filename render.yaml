@@ -9,7 +9,7 @@ services:
     plan: starter
     buildCommand: pip install uv==0.6.16 && uv sync --frozen --no-dev
     startCommand: uv run uvicorn app.main:app --host 0.0.0.0 --port $PORT
-    healthCheckPath: /healthz
+    healthCheckPath: /readyz
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.0
@@ -36,6 +36,8 @@ services:
         sync: false
       - key: TOKEN_ENCRYPTION_KEY
         sync: false
+      - key: TOKEN_INDEX_KEY
+        sync: false
       - key: GROQ_API_KEY
         sync: false
       - key: GOOGLE_CLIENT_ID
@@ -45,6 +47,12 @@ services:
       - key: GOOGLE_REDIRECT_URI
         sync: false
       - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: ENABLE_IN_PROCESS_SCHEDULER
+        value: "false"
+      - key: CRON_SECRET
+        sync: false
+      - key: SENTRY_DSN
         sync: false
       - key: TELEGRAM_WEBHOOK_SECRET
         sync: false
@@ -95,6 +103,8 @@ services:
         sync: false
       - key: TOKEN_ENCRYPTION_KEY
         sync: false
+      - key: TOKEN_INDEX_KEY
+        sync: false
       - key: GROQ_API_KEY
         sync: false
       - key: GOOGLE_CLIENT_ID
@@ -104,6 +114,12 @@ services:
       - key: GOOGLE_REDIRECT_URI
         sync: false
       - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: ENABLE_IN_PROCESS_SCHEDULER
+        value: "false"
+      - key: CRON_SECRET
+        sync: false
+      - key: SENTRY_DSN
         sync: false
 
   # ---------------------------------------------------------------------------

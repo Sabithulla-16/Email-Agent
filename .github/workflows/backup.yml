@@ -1,0 +1,39 @@
+name: Scheduled DB Backup & Restore Verification
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup-and-verify:
+    name: Encrypted Backup & Restore Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Run encrypted backup if configured
+        env:
+          DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+        run: |
+          if [ -z "$DATABASE_URL" ] || [ -z "$BACKUP_ENCRYPTION_KEY" ]; then
+            echo "BACKUP_DATABASE_URL or BACKUP_ENCRYPTION_KEY not configured; skipping."
+            exit 0
+          fi
+          sudo apt-get update && sudo apt-get install -y postgresql-client
+          bash scripts/backup_db.sh ./backups
+          sha256sum -c ./backups/*.sha256
+
+      - name: Upload encrypted backup artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-db-backup
+          path: backups/*.enc*
+          if-no-files-found: ignore
+          retention-days: 30

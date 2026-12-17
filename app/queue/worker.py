@@ -1,15 +1,22 @@
 """ARQ background worker for scheduled email sync, Groq analysis, drafting, and digests."""
 
 import inspect
+import random
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any
 
+import sentry_sdk
 import structlog
+from arq import Retry
 from arq.connections import RedisSettings
 from arq.cron import cron
 
 from app.core.config import get_settings, validate_startup_config
+from app.core.logging import setup_logging
+from app.core.sentry_scrubber import sentry_before_send
 from app.db.client import close_supabase, get_supabase, init_supabase
+from app.db.repos.delivery_repo import DeliveryRepo
 from app.db.repos.draft_repo import DraftRepo
 from app.db.repos.email_repo import EmailRepo
 from app.db.repos.rule_repo import RuleRepo
@@ -33,9 +40,22 @@ logger = structlog.get_logger("app.queue.worker")
 
 
 async def startup(ctx: dict[str, Any]) -> None:
-    """Initialize Supabase client, repositories, and domain services in ARQ context."""
+    """Initialize logging, Sentry, Supabase client, repositories, and domain services."""
     settings = get_settings()
     validate_startup_config(settings)
+    setup_logging(
+        is_production=settings.is_production,
+        log_level="DEBUG" if settings.DEBUG else "INFO",
+    )
+    if settings.SENTRY_DSN:
+        sentry_sdk.init(  # type: ignore[call-arg]
+            dsn=settings.SENTRY_DSN.get_secret_value(),
+            environment=settings.ENVIRONMENT,
+            traces_sample_rate=0.1 if settings.is_production else 1.0,
+            send_default_pii=False,
+            before_send=sentry_before_send,
+        )
+        logger.info("worker_sentry_initialized")
     if settings.ENABLE_IN_PROCESS_SCHEDULER:
         logger.error(
             "dual_scheduler_conflict_detected",
@@ -60,6 +80,7 @@ async def startup(ctx: dict[str, Any]) -> None:
     user_repo = UserRepo(client)
     email_repo = EmailRepo(client)
     draft_repo = DraftRepo(client)
+    delivery_repo = DeliveryRepo(client)
     telegram_repo = TelegramRepo(client)
     rule_repo = RuleRepo(client)
 
@@ -77,6 +98,7 @@ async def startup(ctx: dict[str, Any]) -> None:
         user_repo=user_repo,
         auth_service=auth_svc,
         settings=settings,
+        delivery_repo=delivery_repo,
     )
     notif_svc = NotificationService(
         user_repo=user_repo,
@@ -97,6 +119,7 @@ async def startup(ctx: dict[str, Any]) -> None:
     ctx["user_repo"] = user_repo
     ctx["email_repo"] = email_repo
     ctx["draft_repo"] = draft_repo
+    ctx["delivery_repo"] = delivery_repo
     ctx["telegram_repo"] = telegram_repo
     ctx["rule_repo"] = rule_repo
     ctx["sync_service"] = sync_svc
@@ -108,10 +131,20 @@ async def startup(ctx: dict[str, Any]) -> None:
     logger.info("arq_worker_startup_completed")
 
 
-async def shutdown(_ctx: dict[str, Any]) -> None:
-    """Gracefully terminate client connection pools."""
+async def shutdown(ctx: dict[str, Any]) -> None:
+    """Gracefully clear worker lock and terminate client connection pools."""
+    redis = ctx.get("redis")
+    if redis is not None:
+        with suppress(Exception):
+            await redis.delete("scheduler:worker_active")
     await close_supabase()
     logger.info("arq_worker_shutdown_completed")
+
+
+def _retry_delay_seconds(ctx: dict[str, Any]) -> float:
+    """Exponential backoff with jitter for ARQ job retries."""
+    job_try = int(ctx.get("job_try", 1))
+    return float(min(60.0, (2.0**job_try) + random.uniform(0.1, 2.0)))
 
 
 # -----------------------------------------------------------------------------
@@ -128,21 +161,30 @@ async def run_user_sync_pipeline(ctx: dict[str, Any], user_id: str) -> dict[str,
 
     logger.info("starting_user_sync_pipeline", user_id=user_id)
 
-    # 1. Sync emails from Gmail
+    # 1. Sync emails from Gmail (independent of Telegram link or personal Groq key)
     sync_res = await sync_svc.sync_user_emails(user_id)
     new_count = sync_res.get("synced", sync_res.get("new_emails_synced", 0))
 
-    # Require user's personal Groq API key (BYOK) before running sync/LLM pipeline
+    # 2. Check AI processing eligibility (strict BYOK: never fall back to server GROQ_API_KEY)
     user_repo: Any = ctx.get("user_repo")
     user_groq_key: str | None = None
-    auth_svc: Any = getattr(approval_svc, "auth_service", None) or ctx.get("auth_service")
+    auth_svc: Any = ctx.get("auth_service") or getattr(approval_svc, "auth_service", None)
     if user_repo and inspect.iscoroutinefunction(getattr(user_repo, "get_by_id", None)):
         u_row = await user_repo.get_by_id(user_id)
+        if u_row and u_row.prefs and u_row.prefs.get("ai_processing_enabled") is False:
+            logger.info("worker_pipeline_ai_disabled", user_id=user_id)
+            return {
+                "user_id": user_id,
+                "new_emails_synced": new_count,
+                "emails_analyzed": 0,
+                "drafts_created": 0,
+                "status": "ai_disabled",
+            }
         if u_row and not (u_row.prefs and u_row.prefs.get("groq_api_key_encrypted")):
             logger.info("worker_pipeline_skipped_missing_groq_key", user_id=user_id)
             return {
                 "user_id": user_id,
-                "new_emails_synced": 0,
+                "new_emails_synced": new_count,
                 "emails_analyzed": 0,
                 "drafts_created": 0,
                 "status": "awaiting_groq_key",
@@ -160,6 +202,16 @@ async def run_user_sync_pipeline(ctx: dict[str, Any], user_id: str) -> dict[str,
         except Exception as exc:
             logger.warning("worker_get_user_groq_key_failed", user_id=user_id, error=str(exc))
 
+    if not user_groq_key:
+        logger.info("worker_pipeline_skipped_unavailable_groq_key", user_id=user_id)
+        return {
+            "user_id": user_id,
+            "new_emails_synced": new_count,
+            "emails_analyzed": 0,
+            "drafts_created": 0,
+            "status": "awaiting_groq_key",
+        }
+
     # 2. Process recent unanalyzed emails for this user (ensure all are digested)
     email_items = await email_repo.list_by_user(user_id=user_id, limit=50)
     analyzed_count = 0
@@ -172,12 +224,9 @@ async def run_user_sync_pipeline(ctx: dict[str, Any], user_id: str) -> dict[str,
             if not full_email:
                 continue
 
-            # Perform Groq LLM analysis
+            # Perform Groq LLM analysis using the user's personal BYOK key
             try:
-                if user_groq_key:
-                    analysis_data = await groq_svc.analyze_email(full_email, api_key=user_groq_key)
-                else:
-                    analysis_data = await groq_svc.analyze_email(full_email)
+                analysis_data = await groq_svc.analyze_email(full_email, api_key=user_groq_key)
                 stored_analysis = await email_repo.upsert_analysis(analysis_data)
                 analyzed_count += 1
             except Exception as exc:
@@ -205,12 +254,9 @@ async def run_user_sync_pipeline(ctx: dict[str, Any], user_id: str) -> dict[str,
                                 )
                                 continue
 
-                    if user_groq_key:
-                        draft = await approval_svc.generate_draft_for_email(
-                            full_email.id, user_id, api_key=user_groq_key
-                        )
-                    else:
-                        draft = await approval_svc.generate_draft_for_email(full_email.id, user_id)
+                    draft = await approval_svc.generate_draft_for_email(
+                        full_email.id, user_id, api_key=user_groq_key
+                    )
                     versions = await draft_repo.get_versions(draft.id)
                     if versions:
                         await notif_svc.notify_new_draft(
@@ -236,9 +282,14 @@ async def run_user_sync_pipeline(ctx: dict[str, Any], user_id: str) -> dict[str,
 
 
 async def run_user_digest(ctx: dict[str, Any], user_id: str) -> dict[str, Any]:
-    """Execute daily digest compilation and dispatch for a user."""
+    """Execute daily digest compilation and dispatch for a user with bounded retry."""
+    structlog.contextvars.bind_contextvars(job_id=ctx.get("job_id", "digest"), user_id=user_id)
     digest_svc: DigestService = ctx["digest_service"]
-    return await digest_svc.generate_and_dispatch_digest(user_id)
+    try:
+        return await digest_svc.generate_and_dispatch_digest(user_id)
+    except Exception as exc:
+        logger.warning("user_digest_job_retrying", user_id=user_id, error=str(exc))
+        raise Retry(defer=_retry_delay_seconds(ctx)) from exc
 
 
 async def scheduler_cron_job(ctx: dict[str, Any]) -> dict[str, Any]:
@@ -256,7 +307,6 @@ async def scheduler_cron_job(ctx: dict[str, Any]) -> dict[str, Any]:
         with suppress(Exception):
             await redis.setex("scheduler:worker_active", 600, "1")
 
-    telegram_repo = ctx.get("telegram_repo")
     claimed_count = 0
     seen_ids: set[str] = set()
     batch_limit = 50
@@ -273,53 +323,54 @@ async def scheduler_cron_job(ctx: dict[str, Any]) -> dict[str, Any]:
             uid_str = str(user.id)
             seen_ids.add(uid_str)
 
-            if not (user.prefs and user.prefs.get("groq_api_key_encrypted")):
-                logger.debug("worker_cron_skipped_missing_groq_key", user_id=uid_str)
-                continue
+            # Gmail sync is independent of Telegram or personal Groq key;
+            # digest generation requires a personal Groq key (unless AI is disabled).
+            prefs = user.prefs or {}
+            has_groq_key = bool(prefs.get("groq_api_key_encrypted"))
+            ai_enabled = prefs.get("ai_processing_enabled", True) is not False
 
-            if telegram_repo is not None:
-                get_link_fn = getattr(telegram_repo, "get_link_by_user_id", None)
-                if inspect.iscoroutinefunction(get_link_fn):
-                    tg_link = await get_link_fn(user.id)
-                    if not tg_link or not tg_link.is_active:
-                        logger.debug("worker_sync_skipped_user_disconnected", user_id=uid_str)
-                        continue
-
-            # 1. Atomically claim digest slot before enqueuing
-            user_tz = user.timezone if user.timezone and user.timezone != "UTC" else "Asia/Kolkata"
-            next_digest = compute_next_digest_time(
-                digest_time=user.digest_time,
-                user_timezone=user_tz,
-                now=now,
-                digest_slots=DEFAULT_DIGEST_SLOTS,
-            )
-            slot_claimed = await user_repo.claim_user_digest_slot(
-                user.id,
-                due_before=now,
-                next_digest_at=next_digest,
-            )
-            if not slot_claimed:
-                continue
-
-            claimed_count += 1
-
-            # 2. Enqueue digest job with slot-specific deterministic job ID
-            digest_job_id = f"digest_{user.id}_{now.strftime('%Y%m%d%H%M')}"
-            if redis:
-                await redis.enqueue_job(
-                    "run_user_digest",
-                    uid_str,
-                    _job_id=digest_job_id,
+            if has_groq_key and ai_enabled:
+                # 1. Atomically claim digest slot before enqueuing
+                user_tz = (
+                    user.timezone if user.timezone and user.timezone != "UTC" else "Asia/Kolkata"
                 )
-
-            # 3. Enqueue hourly sync job with deterministic job ID
-            sync_job_id = f"sync_{user.id}_{now.strftime('%Y%m%d%H')}"
-            if redis:
-                await redis.enqueue_job(
-                    "run_user_sync_pipeline",
-                    uid_str,
-                    _job_id=sync_job_id,
+                next_digest = compute_next_digest_time(
+                    digest_time=user.digest_time,
+                    user_timezone=user_tz,
+                    now=now,
+                    digest_slots=DEFAULT_DIGEST_SLOTS,
                 )
+                slot_claimed = await user_repo.claim_user_digest_slot(
+                    user.id,
+                    due_before=now,
+                    next_digest_at=next_digest,
+                )
+                if slot_claimed:
+                    claimed_count += 1
+                    digest_job_id = f"digest_{user.id}_{now.strftime('%Y%m%d%H%M')}"
+                    if redis:
+                        try:
+                            await redis.enqueue_job(
+                                "run_user_digest",
+                                uid_str,
+                                _job_id=digest_job_id,
+                            )
+                        except Exception as exc:
+                            logger.error(
+                                "worker_enqueue_digest_failed", user_id=uid_str, error=str(exc)
+                            )
+
+            # 2. Enqueue hourly sync job if Gmail sync is enabled for this user
+            if prefs.get("gmail_sync_enabled", True) is not False and redis:
+                sync_job_id = f"sync_{user.id}_{now.strftime('%Y%m%d%H')}"
+                try:
+                    await redis.enqueue_job(
+                        "run_user_sync_pipeline",
+                        uid_str,
+                        _job_id=sync_job_id,
+                    )
+                except Exception as exc:
+                    logger.error("worker_enqueue_sync_failed", user_id=uid_str, error=str(exc))
 
         if len(due_users) < batch_limit:
             break
@@ -337,14 +388,9 @@ async def scheduler_cron_job(ctx: dict[str, Any]) -> dict[str, Any]:
                 break
             for user in active_batch:
                 uid_str = str(user.id)
-                if not (user.prefs and user.prefs.get("groq_api_key_encrypted")):
+                prefs = user.prefs or {}
+                if prefs.get("gmail_sync_enabled", True) is False:
                     continue
-                if telegram_repo is not None:
-                    get_link_fn = getattr(telegram_repo, "get_link_by_user_id", None)
-                    if inspect.iscoroutinefunction(get_link_fn):
-                        tg_link = await get_link_fn(user.id)
-                        if not tg_link or not tg_link.is_active:
-                            continue
 
                 if getattr(user, "next_digest_at", None) is None:
                     update_fn = getattr(user_repo, "update_user", None)
@@ -363,12 +409,15 @@ async def scheduler_cron_job(ctx: dict[str, Any]) -> dict[str, Any]:
                         await update_fn(user.id, UserUpdate(next_digest_at=init_next))
 
                 if redis:
-                    await redis.enqueue_job(
-                        "run_user_sync_pipeline",
-                        uid_str,
-                        _job_id=f"sync_{user.id}_{bucket_5m}",
-                    )
-                    synced_users += 1
+                    try:
+                        await redis.enqueue_job(
+                            "run_user_sync_pipeline",
+                            uid_str,
+                            _job_id=f"sync_{user.id}_{bucket_5m}",
+                        )
+                        synced_users += 1
+                    except Exception as exc:
+                        logger.error("worker_enqueue_sync_failed", user_id=uid_str, error=str(exc))
 
             if len(active_batch) < batch_limit:
                 break
@@ -396,9 +445,14 @@ async def scheduler_cron_job(ctx: dict[str, Any]) -> dict[str, Any]:
 
 
 async def retention_cron_job(ctx: dict[str, Any]) -> dict[str, int]:
-    """Daily retention cleanup cron job."""
-    svc = RetentionService(client=get_supabase(), settings=ctx.get("settings"))
-    return await svc.run_daily_cleanup()
+    """Daily retention cleanup cron job with bounded retry on failure."""
+    structlog.contextvars.bind_contextvars(job_id=ctx.get("job_id", "retention"))
+    svc = RetentionService(client=get_supabase())
+    try:
+        return await svc.run_daily_cleanup()
+    except Exception as exc:
+        logger.error("retention_cron_job_failed", error=str(exc))
+        raise Retry(defer=_retry_delay_seconds(ctx)) from exc
 
 
 # -----------------------------------------------------------------------------

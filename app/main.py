@@ -81,11 +81,16 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         await init_supabase(settings)
     except Exception as exc:
         logger.error("supabase_init_error", error=str(exc))
+        if settings.ENVIRONMENT in ("staging", "production"):
+            raise RuntimeError(f"Mandatory Supabase initialization failed: {exc}") from exc
 
     try:
         await init_redis(settings)
     except Exception as exc:
         logger.error("redis_init_error", error=str(exc))
+        if settings.ENVIRONMENT in ("staging", "production"):
+            await close_supabase()
+            raise RuntimeError(f"Mandatory Redis initialization failed: {exc}") from exc
 
     # Configure Telegram webhook if in webhook mode
     if settings.TELEGRAM_MODE == "webhook":

@@ -261,6 +261,23 @@ class UserRepo(BaseRepo):
         data = await self._execute_with_retry(_query)
         return len(data) == 1
 
+    async def revoke_all_sessions(self, user_id: UUID | str) -> int:
+        """Revoke all active sessions for a user across all instances."""
+        now_iso = datetime.now(UTC).isoformat()
+
+        async def _query() -> list[dict[str, Any]]:
+            res = await (
+                self.client.table("sessions")
+                .update({"revoked_at": now_iso})
+                .eq("user_id", str(user_id))
+                .is_("revoked_at", "null")
+                .execute()
+            )
+            return cast(list[dict[str, Any]], res.data)
+
+        data = await self._execute_with_retry(_query)
+        return len(data)
+
     # -------------------------------------------------------------------------
     # Sync State
     # -------------------------------------------------------------------------

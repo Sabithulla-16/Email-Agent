@@ -331,6 +331,7 @@ class EmailRepo(BaseRepo):
             groups.setdefault(tuple(new_labels), []).append(msg_id)
 
         for labels_tuple, msg_ids in groups.items():
+
             async def _query(
                 labels_tup: tuple[str, ...] = labels_tuple,
                 ids: tuple[str, ...] = tuple(msg_ids),

@@ -83,16 +83,14 @@ class DraftRepo(BaseRepo):
             return None
         return DraftRow.model_validate(data[0])
 
-    async def get_by_email_id(self, email_id: UUID | str) -> DraftRow | None:
+    async def get_by_email_id(
+        self, email_id: UUID | str, user_id: UUID | str | None = None
+    ) -> DraftRow | None:
         async def _query() -> list[dict[str, Any]]:
-            res = (
-                await self.client.table("drafts")
-                .select(_DRAFT_COLS)
-                .eq("email_id", str(email_id))
-                .order("created_at", desc=True)
-                .limit(1)
-                .execute()
-            )
+            q = self.client.table("drafts").select(_DRAFT_COLS).eq("email_id", str(email_id))
+            if user_id is not None:
+                q = q.eq("user_id", str(user_id))
+            res = await q.order("created_at", desc=True).limit(1).execute()
             return cast(list[dict[str, Any]], res.data)
 
         data = await self._execute_with_retry(_query)
@@ -126,20 +124,21 @@ class DraftRepo(BaseRepo):
         to_status: str,
         failure_reason: str | None = None,
         sent_gmail_msg_id: str | None = None,
+        user_id: UUID | str | None = None,
     ) -> DraftRow:
         """Atomic Compare-And-Set transition with audit logging via SQL function."""
 
         async def _query() -> dict[str, Any] | None:
-            res = await self.client.rpc(
-                "transition_draft",
-                {
-                    "p_draft_id": str(draft_id),
-                    "p_from_status": from_status,
-                    "p_to_status": to_status,
-                    "p_failure_reason": failure_reason,
-                    "p_sent_gmail_msg_id": sent_gmail_msg_id,
-                },
-            ).execute()
+            params: dict[str, Any] = {
+                "p_draft_id": str(draft_id),
+                "p_from_status": from_status,
+                "p_to_status": to_status,
+                "p_failure_reason": failure_reason,
+                "p_sent_gmail_msg_id": sent_gmail_msg_id,
+            }
+            if user_id is not None:
+                params["p_user_id"] = str(user_id)
+            res = await self.client.rpc("transition_draft", params).execute()
             return cast(dict[str, Any] | None, res.data)
 
         data = await self._execute_with_retry(_query)
@@ -157,6 +156,7 @@ class DraftRepo(BaseRepo):
         user_instruction: str | None = None,
         source: str = "llm",
         model: str = "llama-3.3-70b-versatile",
+        user_id: UUID | str | None = None,
     ) -> DraftVersionRow:
         """Atomically increments version and inserts an encrypted draft version record."""
         enc_body = self.vault.encrypt_field(body) or ""
@@ -165,16 +165,16 @@ class DraftRepo(BaseRepo):
         )
 
         async def _query() -> dict[str, Any]:
-            res = await self.client.rpc(
-                "create_draft_version",
-                {
-                    "p_draft_id": str(draft_id),
-                    "p_body": enc_body,
-                    "p_user_instruction": enc_instruction,
-                    "p_source": source,
-                    "p_model": model,
-                },
-            ).execute()
+            params: dict[str, Any] = {
+                "p_draft_id": str(draft_id),
+                "p_body": enc_body,
+                "p_user_instruction": enc_instruction,
+                "p_source": source,
+                "p_model": model,
+            }
+            if user_id is not None:
+                params["p_user_id"] = str(user_id)
+            res = await self.client.rpc("create_draft_version", params).execute()
             return cast(dict[str, Any], res.data)
 
         data = await self._execute_with_retry(_query)

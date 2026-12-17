@@ -19,7 +19,11 @@ SENSITIVE_EXACT_KEYS = {
     "client_secret",
     "app_secret_key",
     "token_encryption_key",
+    "token_index_key",
     "supabase_secret_key",
+    "code_verifier",
+    "oauth_verifier",
+    "state",
 }
 
 SENSITIVE_SUBSTRINGS = (

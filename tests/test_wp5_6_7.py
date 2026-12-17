@@ -95,7 +95,10 @@ async def test_retention_encrypts_pruned_body_and_is_idempotent() -> None:
 
     svc = RetentionService(client=fake_client, vault=vault)
     first = await svc.run_daily_cleanup(retention_days=30)
-    assert first == {"email_bodies": 1, "sessions": 1, "link_tokens": 1, "callback_tokens": 1}
+    assert first["email_bodies"] == 1
+    assert first["sessions"] == 1
+    assert first["link_tokens"] == 1
+    assert first["callback_tokens"] == 1
 
     # Verify body_clean is encrypted ciphertext (not plaintext!) and decrypts to marker
     stored_body = str(rows["emails"][0]["body_clean"])
@@ -105,7 +108,10 @@ async def test_retention_encrypts_pruned_body_and_is_idempotent() -> None:
 
     # Second run must touch zero rows
     second = await svc.run_daily_cleanup(retention_days=30)
-    assert second == {"email_bodies": 0, "sessions": 0, "link_tokens": 0, "callback_tokens": 0}
+    assert second["email_bodies"] == 0
+    assert second["sessions"] == 0
+    assert second["link_tokens"] == 0
+    assert second["callback_tokens"] == 0
 
 
 def test_retention_cron_registered_in_worker() -> None:

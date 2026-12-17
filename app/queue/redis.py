@@ -1,5 +1,8 @@
 """Redis connection pool and health checks."""
 
+import asyncio
+from contextlib import suppress
+
 import redis.asyncio as aioredis
 import structlog
 
@@ -10,22 +13,59 @@ logger = structlog.get_logger("app.queue.redis")
 
 _redis_pool: aioredis.Redis | None = None
 _consecutive_failures: int = 0
+_REDIS_TIMEOUT_SECONDS = 5.0
 
 
-async def init_redis(settings: Settings | None = None) -> aioredis.Redis:
-    """Initialize Redis client pool."""
+async def init_redis(
+    settings: Settings | None = None,
+    *,
+    max_attempts: int = 3,
+    base_delay: float = 0.5,
+) -> aioredis.Redis:
+    """Initialize Redis client pool with socket timeouts, retries, and ping verification."""
     global _redis_pool
     if _redis_pool is not None:
         return _redis_pool
 
     cfg = settings or get_settings()
-    logger.info("initializing_redis_pool", url=cfg.REDIS_URL.split("@")[-1])
-    _redis_pool = aioredis.from_url(  # type: ignore[no-untyped-call]
-        cfg.REDIS_URL,
-        encoding="utf-8",
-        decode_responses=True,
-    )
-    return _redis_pool
+    last_exc: Exception | None = None
+
+    for attempt in range(max_attempts):
+        pool: aioredis.Redis | None = None
+        try:
+            logger.info(
+                "initializing_redis_pool",
+                url=cfg.REDIS_URL.split("@")[-1],
+                attempt=attempt + 1,
+            )
+            pool = aioredis.from_url(  # type: ignore[no-untyped-call]
+                cfg.REDIS_URL,
+                encoding="utf-8",
+                decode_responses=True,
+                socket_timeout=_REDIS_TIMEOUT_SECONDS,
+                socket_connect_timeout=_REDIS_TIMEOUT_SECONDS,
+                health_check_interval=30,
+            )
+            if cfg.ENVIRONMENT in ("staging", "production"):
+                await asyncio.wait_for(pool.ping(), timeout=_REDIS_TIMEOUT_SECONDS)
+            _redis_pool = pool
+            return _redis_pool
+        except Exception as exc:
+            last_exc = exc
+            if pool is not None:
+                with suppress(Exception):
+                    await pool.aclose()
+            logger.warning(
+                "redis_init_attempt_failed",
+                attempt=attempt + 1,
+                max_attempts=max_attempts,
+                error=str(exc),
+            )
+            if attempt < max_attempts - 1:
+                await asyncio.sleep(base_delay * (2**attempt))
+
+    assert last_exc is not None
+    raise last_exc
 
 
 def get_redis() -> aioredis.Redis | None:
@@ -61,7 +101,7 @@ async def check_redis_health() -> tuple[bool, str]:
             )
         return False, "Redis pool not initialized"
     try:
-        pong = await _redis_pool.ping()
+        pong = await asyncio.wait_for(_redis_pool.ping(), timeout=_REDIS_TIMEOUT_SECONDS)
         if pong:
             _consecutive_failures = 0
             return True, "connected"

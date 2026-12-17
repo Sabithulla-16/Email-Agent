@@ -18,11 +18,16 @@ class HistoryExpiredError(Exception):
     """Raised when Gmail history ID is outdated and returns 404."""
 
 
+class DeliveryAmbiguousError(ExternalServiceError):
+    """Raised when a Gmail send timed out or had an ambiguous network/5xx outcome."""
+
+
 class GmailClient:
     """Async wrapper around Google Gmail API client."""
 
-    def __init__(self, access_token: str) -> None:
+    def __init__(self, access_token: str, *, request_timeout: float = 20.0) -> None:
         self.access_token = access_token
+        self.request_timeout = request_timeout
         self._thread_local = threading.local()
 
     def _get_service(self) -> Resource:
@@ -112,7 +117,11 @@ class GmailClient:
             raise ExternalServiceError(f"Gmail history sync failed: {err}") from err
 
     async def send_raw_message(self, raw_b64: str, thread_id: str | None = None) -> dict[str, Any]:
-        """Send an RFC 2822 base64url encoded MIME message."""
+        """Send an RFC 2822 base64url encoded MIME message with bounded timeout.
+
+        Raises DeliveryAmbiguousError on timeouts, network errors, or 5xx/429 responses
+        where Gmail may still have accepted the message.
+        """
 
         def _sync_send() -> dict[str, Any]:
             service = self._get_service()
@@ -125,10 +134,83 @@ class GmailClient:
             )
 
         try:
-            return await asyncio.to_thread(_sync_send)
+            return await asyncio.wait_for(
+                asyncio.to_thread(_sync_send),
+                timeout=self.request_timeout,
+            )
+        except (TimeoutError, OSError) as exc:
+            logger.warning("gmail_send_message_ambiguous_timeout", error=str(exc))
+            raise DeliveryAmbiguousError(f"Gmail send timed out or dropped: {exc}") from exc
         except HttpError as err:
-            logger.error("gmail_send_message_failed", error=str(err))
+            status_code = getattr(getattr(err, "resp", None), "status", 0)
+            if status_code >= 500 or status_code == 429:
+                logger.warning("gmail_send_message_ambiguous_http", status=status_code)
+                raise DeliveryAmbiguousError(
+                    f"Gmail send returned ambiguous HTTP {status_code}: {err}"
+                ) from err
+            logger.error("gmail_send_message_failed", status=status_code, error=str(err))
             raise ExternalServiceError(f"Gmail message send failed: {err}") from err
+
+    async def find_sent_message(
+        self,
+        *,
+        idempotency_key: str,
+        recipient: str | None = None,
+        thread_id: str | None = None,
+        max_results: int = 15,
+    ) -> str | None:
+        """Search Gmail Sent folder for a message matching our X-Idempotency-Key header."""
+        query_parts = ["in:sent"]
+        if recipient:
+            query_parts.append(f"to:{recipient}")
+        query = " ".join(query_parts)
+
+        def _sync_find() -> str | None:
+            service = self._get_service()
+            list_params: dict[str, Any] = {
+                "userId": "me",
+                "labelIds": ["SENT"],
+                "maxResults": max_results,
+                "q": query,
+            }
+            if thread_id:
+                list_params["q"] = "in:sent"
+            listed = service.users().messages().list(**list_params).execute()
+            messages = listed.get("messages", []) or []
+            for msg_stub in messages:
+                msg_id = msg_stub.get("id")
+                if not msg_id:
+                    continue
+                if thread_id and msg_stub.get("threadId") and msg_stub.get("threadId") != thread_id:
+                    continue
+                meta = (
+                    service.users()
+                    .messages()
+                    .get(
+                        userId="me",
+                        id=msg_id,
+                        format="metadata",
+                        metadataHeaders=["X-Idempotency-Key"],
+                    )
+                    .execute()
+                )
+                headers = meta.get("payload", {}).get("headers", []) or []
+                for h in headers:
+                    if (
+                        str(h.get("name", "")).lower() == "x-idempotency-key"
+                        and str(h.get("value", "")).strip() == idempotency_key
+                    ):
+                        return str(msg_id)
+            return None
+
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(_sync_find),
+                timeout=self.request_timeout,
+            )
+        except Exception as exc:
+            logger.warning("gmail_reconcile_lookup_failed", error=str(exc))
+            raise DeliveryAmbiguousError(f"Gmail sent lookup failed: {exc}") from exc
 
     async def archive_message(self, message_id: str) -> dict[str, Any]:
         """Remove INBOX label from a Gmail message to archive it."""

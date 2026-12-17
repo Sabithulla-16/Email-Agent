@@ -46,6 +46,11 @@ class TokenVault:
                 raise TokenVaultError(f"Secondary key version {ver} must be exactly 32 bytes")
             self._keys[ver] = sec_bytes
 
+        if self.settings.TOKEN_INDEX_KEY is not None:
+            idx_raw = self.settings.TOKEN_INDEX_KEY.get_secret_value().encode("utf-8")
+            if idx_raw and len(idx_raw) < 32:
+                raise TokenVaultError("TOKEN_INDEX_KEY must be at least 32 bytes when configured")
+
     def encrypt(self, plaintext: str, key_version: int | None = None) -> tuple[str, int]:
         """Encrypt plaintext with AES-256-GCM.
 
