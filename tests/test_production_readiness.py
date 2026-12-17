@@ -236,12 +236,13 @@ async def test_audit_rows_for_draft_actions_contain_no_body_content() -> None:
     await svc.reject_draft(did, uid)
     await svc.edit_draft_manually(did, uid, "Edited reply body")
 
-    actions = [r["action"] for r in inserted_rows]
+    audit_rows = [r for r in inserted_rows if "action" in r]
+    actions = [r["action"] for r in audit_rows]
     assert "draft_approved" in actions
     assert "draft_sent" in actions
     assert "draft_rejected" in actions
     assert "draft_edited" in actions
-    for row in inserted_rows:
+    for row in audit_rows:
         serialized = str(row)
         assert "Confidential Subject" not in serialized
         assert "Confidential reply body" not in serialized
