@@ -1302,7 +1302,10 @@ class TelegramService:
         if not link:
             await self.telegram_client.send_message(
                 chat_id=chat_id,
-                text="! Your Telegram account is not linked. Please connect via the web app.",
+                text=(
+                    "! Your Telegram account is not linked. "
+                    "Run /start to connect your Gmail account."
+                ),
             )
             return
 
@@ -1424,7 +1427,10 @@ class TelegramService:
             await self.telegram_repo.deactivate_chat(chat_id)
             await self.telegram_client.send_message(
                 chat_id=chat_id,
-                text="✕ <b>Telegram disconnected.</b> Notifications have been stopped.",
+                text=(
+                    "✕ <b>Telegram disconnected.</b> Notifications have been stopped.\n"
+                    "Run /start whenever you want to reconnect."
+                ),
             )
 
         elif cmd == "/deleteaccount":
@@ -2114,7 +2120,7 @@ class TelegramService:
         if not link:
             await self.telegram_client.send_message(
                 chat_id=chat_id,
-                text="! Please link your account first via the web app.",
+                text="! Please link your Gmail account first by running /start.",
             )
             return
 

@@ -37,9 +37,7 @@ async def google_auth_start(
 ) -> Any:
     """Initiate Google OAuth 2.0 PKCE flow (supports Telegram bot linking via signed link_token)."""
     verifier, challenge = auth_service.generate_pkce_pair()
-    verified_chat_id = (
-        await auth_service.consume_telegram_link_token(link_token) if link_token else None
-    )
+    verified_chat_id = auth_service.verify_telegram_link_token(link_token) if link_token else None
     msg_id = await get_start_message_id(verified_chat_id) if verified_chat_id else None
     if verified_chat_id and msg_id:
         client_state = f"tg_{verified_chat_id}_{msg_id}"
