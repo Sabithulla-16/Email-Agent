@@ -84,6 +84,18 @@ class UserRepo(BaseRepo):
         return UserRow.model_validate(self._decrypt_user_row(data[0]))
 
     async def upsert_user(self, user_data: UserCreate) -> UserRow:
+        existing = await self.get_by_google_sub(user_data.google_sub)
+        if existing is not None:
+            # Returning user: update profile fields only so prefs (BYOK Groq key,
+            # signature, tone), feature_flags, timezone, and digest schedule persist.
+            return await self.update_user(
+                existing.id,
+                UserUpdate(
+                    name=user_data.name,
+                    locale=user_data.locale,
+                ),
+            )
+
         payload = self._encrypt_user_payload(user_data.model_dump(exclude_none=True))
 
         async def _query() -> list[dict[str, Any]]:

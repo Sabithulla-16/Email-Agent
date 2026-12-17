@@ -154,3 +154,39 @@ async def test_refresh_token_rotation_is_persisted() -> None:
     user_repo.upsert_oauth_token.assert_awaited_once()
     upserted = user_repo.upsert_oauth_token.call_args.args[0]
     assert vault.decrypt(upserted.refresh_token_enc, upserted.key_version) == "new-rotated-refresh"
+
+
+@pytest.mark.asyncio
+async def test_upsert_user_preserves_existing_prefs_and_groq_key_on_relogin() -> None:
+    from app.db.repos.user_repo import UserRepo
+    from app.models.db import UserCreate, UserRow
+
+    cfg = _settings()
+    vault = TokenVault(cfg)
+    uid = uuid4()
+    now = datetime.now(UTC)
+    existing_user = UserRow(
+        id=uid,
+        google_sub="sub-123",
+        email="user@example.com",
+        name="Old Name",
+        prefs={
+            "tone": "formal",
+            "signature": "Best, User",
+            "groq_api_key_encrypted": "enc:v1:abc",
+        },
+        created_at=now,
+        updated_at=now,
+    )
+
+    repo = UserRepo(client=MagicMock(), vault=vault)
+    repo.get_by_google_sub = AsyncMock(return_value=existing_user)  # type: ignore[method-assign]
+    repo.update_user = AsyncMock(return_value=existing_user)  # type: ignore[method-assign]
+
+    res = await repo.upsert_user(
+        UserCreate(google_sub="sub-123", email="user@example.com", name="New Name")
+    )
+    assert res.prefs["groq_api_key_encrypted"] == "enc:v1:abc"
+    repo.update_user.assert_awaited_once()
+    update_arg = repo.update_user.call_args.args[1]
+    assert "prefs" not in update_arg.model_dump(exclude_none=True)
