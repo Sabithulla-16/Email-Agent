@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import suppress
+from typing import Any
 
 import redis.asyncio as aioredis
 import structlog
@@ -12,6 +13,7 @@ from app.core.metrics import get_metrics_registry
 logger = structlog.get_logger("app.queue.redis")
 
 _redis_pool: aioredis.Redis | None = None
+_arq_pool: Any | None = None
 _consecutive_failures: int = 0
 _REDIS_TIMEOUT_SECONDS = 5.0
 
@@ -74,12 +76,39 @@ def get_redis() -> aioredis.Redis | None:
 
 
 async def close_redis() -> None:
-    """Close Redis client pool."""
-    global _redis_pool
+    """Close Redis and ARQ client pools."""
+    global _redis_pool, _arq_pool
+    if _arq_pool is not None:
+        with suppress(Exception):
+            await _arq_pool.aclose()
+        _arq_pool = None
     if _redis_pool is not None:
         await _redis_pool.aclose()
         _redis_pool = None
         logger.info("redis_pool_closed")
+
+
+async def init_arq_pool(settings: Settings | None = None) -> Any:
+    """Initialize ARQ Redis pool for persistent job enqueueing from the API."""
+    global _arq_pool
+    if _arq_pool is not None:
+        return _arq_pool
+    cfg = settings or get_settings()
+    if cfg.ENVIRONMENT == "test":
+        return None
+    from arq import create_pool
+    from arq.connections import RedisSettings
+
+    rs = RedisSettings.from_dsn(cfg.REDIS_URL)
+    rs.conn_retries = 1
+    rs.conn_timeout = 2
+    _arq_pool = await create_pool(rs)
+    return _arq_pool
+
+
+def get_arq_pool() -> Any | None:
+    """Retrieve the ARQ Redis pool if initialized."""
+    return _arq_pool
 
 
 async def check_redis_health() -> tuple[bool, str]:

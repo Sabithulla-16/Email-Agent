@@ -115,22 +115,24 @@ class EmailRepo(BaseRepo):
             return None
         return EmailRow.model_validate(self._decrypt_email_row(data[0]))
 
-    async def _unscoped_get_by_id(self, email_id: UUID | str) -> EmailRow | None:
-        """Internal unscoped lookup; callers must prefer tenant-scoped get_by_id."""
+    async def get_by_ids(self, email_ids: list[UUID | str], user_id: UUID | str) -> list[EmailRow]:
+        """Batch-fetch emails scoped to user_id in a single query."""
+        unique_ids = list({str(eid) for eid in email_ids if eid})
+        if not unique_ids:
+            return []
 
         async def _query() -> list[dict[str, Any]]:
             res = (
                 await self.client.table("emails")
                 .select(_EMAIL_COLS)
-                .eq("id", str(email_id))
+                .in_("id", unique_ids)
+                .eq("user_id", str(user_id))
                 .execute()
             )
             return cast(list[dict[str, Any]], res.data)
 
         data = await self._execute_with_retry(_query)
-        if not data:
-            return None
-        return EmailRow.model_validate(self._decrypt_email_row(data[0]))
+        return [EmailRow.model_validate(self._decrypt_email_row(row)) for row in data]
 
     async def list_by_user(
         self,

@@ -134,11 +134,55 @@ class RetentionService:
         logger.info("retention_pruned_tokens", **pruned_stats)
         return pruned_stats
 
+    async def expire_stale_commitments_and_followups(
+        self, followup_grace_days: int = 3
+    ) -> dict[str, int]:
+        """Idempotently mark genuinely expired commitments/follow-ups as 'expired'.
+
+        Never sets followups.resolved=True on expired items.
+        """
+        now = datetime.now(UTC)
+        today_str = now.date().isoformat()
+        followup_cutoff = (now - timedelta(days=followup_grace_days)).isoformat()
+        stats = {"expired_commitments": 0, "expired_followups": 0}
+
+        try:
+            res_c = await (
+                self.client.table("commitments")
+                .update({"status": "expired"})
+                .eq("status", "open")
+                .lt("due_date", today_str)
+                .execute()
+            )
+            stats["expired_commitments"] = len(res_c.data) if res_c.data else 0
+        except KeyError:
+            pass
+        except Exception as exc:
+            logger.warning("retention_expire_commitments_failed", error=str(exc))
+
+        try:
+            res_f = await (
+                self.client.table("followups")
+                .update({"status": "expired"})
+                .eq("status", "open")
+                .eq("resolved", False)
+                .lt("due_at", followup_cutoff)
+                .execute()
+            )
+            stats["expired_followups"] = len(res_f.data) if res_f.data else 0
+        except KeyError:
+            pass
+        except Exception as exc:
+            logger.warning("retention_expire_followups_failed", error=str(exc))
+
+        return stats
+
     async def run_daily_cleanup(self, retention_days: int = 30) -> dict[str, int]:
-        """Run full daily retention cleanup across email bodies, sessions, and tokens."""
+        """Run full daily retention cleanup across email bodies, sessions, tokens, and radar."""
         bodies = await self.prune_old_email_bodies(retention_days=retention_days)
         token_stats = await self.prune_expired_tokens_and_sessions()
-        summary = {"email_bodies": bodies, **token_stats}
+        radar_stats = await self.expire_stale_commitments_and_followups()
+        summary = {"email_bodies": bodies, **token_stats, **radar_stats}
         await record_audit_safe(
             client=self.client,
             action="retention_cleanup",

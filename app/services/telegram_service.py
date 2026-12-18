@@ -70,6 +70,8 @@ _START_MESSAGE_IDS: dict[int, int] = {}
 _PENDING_COMPOSE_STATES: dict[int, dict[str, Any]] = {}
 _PENDING_SCHEDULE_STATES: dict[int, dict[str, Any]] = {}
 _PENDING_SCHEDULE_EDIT_STATES: dict[int, dict[str, Any]] = {}
+_PENDING_CALENDAR_CREATE_STATES: dict[int, dict[str, Any]] = {}
+_PENDING_CALENDAR_EDIT_STATES: dict[int, dict[str, Any]] = {}
 _LAST_FIND_QUERY: dict[int, str] = {}
 EMAIL_REGEX = re.compile(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+")
 
@@ -428,13 +430,18 @@ class TelegramService:
                 )
             return
 
-        # Direct per-user action callbacks (unsub, nudge, cancel_sched, sched_preview, sched_edit)
+        # Per-user action callbacks (unsub, nudge, cancel_sched, sched_preview, sched_edit, cal_*)
         if (
             token.startswith("unsub:")
             or token.startswith("nudge:")
             or token.startswith("cancel_sched:")
             or token.startswith("sched_preview:")
             or token.startswith("sched_edit:")
+            or token.startswith("cal_approve:")
+            or token.startswith("cal_edit:")
+            or token.startswith("cal_skip:")
+            or token.startswith("cal_brief:")
+            or token.startswith("cal_emails:")
         ):
             if callback_id:
                 await self.telegram_client.answer_callback_query(callback_id)
@@ -443,6 +450,14 @@ class TelegramService:
                 await self.telegram_client.send_message(
                     chat_id=chat_id,
                     text="✕ Your Telegram account is not linked.",
+                )
+                return
+            if token.startswith("cal_"):
+                await self._handle_calendar_callback(
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    user_id=link.user_id,
+                    token=token,
                 )
                 return
             if token.startswith("sched_preview:"):
@@ -972,6 +987,34 @@ class TelegramService:
                         instruction=text,
                     )
                     return
+
+        # 3.3 In-flight /event interactive creation or edit state
+        cal_create_state = _PENDING_CALENDAR_CREATE_STATES.get(chat_id)
+        if cal_create_state and (time.time() - cal_create_state.get("created_at", 0) < 600):
+            if not await _verify_active_link(cal_create_state["user_id"]):
+                _PENDING_CALENDAR_CREATE_STATES.pop(chat_id, None)
+            else:
+                _PENDING_CALENDAR_CREATE_STATES.pop(chat_id, None)
+                await self._propose_manual_calendar_event(
+                    chat_id=chat_id,
+                    user_id=cal_create_state["user_id"],
+                    raw_text=text,
+                )
+                return
+
+        cal_edit_state = _PENDING_CALENDAR_EDIT_STATES.get(chat_id)
+        if cal_edit_state and (time.time() - cal_edit_state.get("created_at", 0) < 600):
+            if not await _verify_active_link(cal_edit_state["user_id"]):
+                _PENDING_CALENDAR_EDIT_STATES.pop(chat_id, None)
+            else:
+                _PENDING_CALENDAR_EDIT_STATES.pop(chat_id, None)
+                await self._apply_calendar_event_edit(
+                    chat_id=chat_id,
+                    user_id=cal_edit_state["user_id"],
+                    event_id=cal_edit_state["event_id"],
+                    raw_text=text,
+                )
+                return
 
         # 3.4 In-flight post-schedule edit state (/manage -> edit content/recipient/time)
         edit_state = _PENDING_SCHEDULE_EDIT_STATES.get(chat_id)
@@ -2066,6 +2109,11 @@ class TelegramService:
                     text=f"! Export failed: {escape_html(str(exc))}",
                 )
 
+        elif cmd in ("/event", "/calendar", "/events"):
+            await self._handle_calendar_command(
+                chat_id=chat_id, user_id=user_id, cmd=cmd, arg_text=" ".join(parts[1:])
+            )
+
         elif cmd == "/help":
             await self.telegram_client.send_message(
                 chat_id=chat_id,
@@ -2078,6 +2126,10 @@ class TelegramService:
                     "Guided 3-step email scheduler (sends automatically at scheduled time)\n"
                     "• <code>/manage</code> (or <code>/scheduled</code>) — "
                     "Edit, reschedule, or cancel pending emails\n"
+                    "• <code>/event &lt;title&gt; | &lt;date/time&gt;</code> — "
+                    "Create a Google Calendar event (with conflict check &amp; approval)\n"
+                    "• <code>/calendar</code> (<code>today</code> / <code>tomorrow</code>) — "
+                    "View upcoming Google Calendar events\n"
                     "• <code>/export</code> — Download a lightweight CSV email report\n"
                     "• <code>/pending</code> — Review and approve waiting reply drafts\n"
                     "• <code>/cancel</code> — Cancel an active /create or /schedule flow\n\n"
@@ -2727,4 +2779,264 @@ class TelegramService:
             await self.telegram_client.send_message(
                 chat_id=chat_id,
                 text=f"✕ <b>Could not load scheduled emails:</b> {escape_html(str(exc))}",
+            )
+
+    def _get_calendar_service(self) -> Any:
+        from app.db.repos.calendar_repo import CalendarRepo
+        from app.services.calendar_service import CalendarService
+
+        auth_svc = self.auth_service or getattr(self.approval_service, "auth_service", None)
+        return CalendarService(
+            calendar_repo=CalendarRepo(self.email_repo.client),
+            auth_service=auth_svc,
+        )
+
+    async def _handle_calendar_command(
+        self, *, chat_id: int, user_id: UUID | str, cmd: str, arg_text: str
+    ) -> None:
+        from datetime import UTC, datetime, timedelta
+
+        from app.services.calendar_client import CalendarPermissionError
+        from app.services.calendar_service import _safe_tz, parse_google_event_times
+
+        if cmd == "/event":
+            if not arg_text.strip():
+                _PENDING_CALENDAR_CREATE_STATES[chat_id] = {
+                    "user_id": user_id,
+                    "created_at": time.time(),
+                }
+                await self.telegram_client.send_message(
+                    chat_id=chat_id,
+                    text=(
+                        "📅 <b>Create Calendar Event</b>\n\n"
+                        "Reply with the event title, date, and time:\n"
+                        "• <code>Design Review tomorrow 3pm</code>\n"
+                        "• <code>Project Discussion | 2026-12-20 15:00</code>\n\n"
+                        "<i>Send /cancel to abort.</i>"
+                    ),
+                )
+                return
+            await self._propose_manual_calendar_event(
+                chat_id=chat_id, user_id=user_id, raw_text=arg_text
+            )
+            return
+
+        # /calendar [today | tomorrow] or /events
+        scope = arg_text.strip().lower()
+        try:
+            u_row = await self.user_repo.get_by_id(user_id)
+            tz_name = (u_row.timezone if u_row else None) or "Asia/Kolkata"
+            tz = _safe_tz(tz_name)
+            local_now = datetime.now(UTC).astimezone(tz)
+            day_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+            if scope == "today":
+                w_start, w_end = day_start, day_start + timedelta(days=1)
+                heading = "📅 <b>Today's Calendar</b>"
+            elif scope == "tomorrow":
+                w_start, w_end = day_start + timedelta(days=1), day_start + timedelta(days=2)
+                heading = "📅 <b>Tomorrow's Calendar</b>"
+            else:
+                w_start, w_end = day_start, day_start + timedelta(days=4)
+                heading = "📅 <b>Upcoming Calendar (Next 3 Days)</b>"
+
+            cal_svc = self._get_calendar_service()
+            events = await cal_svc.get_events_for_range(
+                user_id, w_start.astimezone(UTC), w_end.astimezone(UTC)
+            )
+            if not events:
+                await self.telegram_client.send_message(
+                    chat_id=chat_id,
+                    text=f"{heading}\n\nNo events scheduled for this period.",
+                )
+                return
+
+            lines = [heading + "\n"]
+            for ev in events[:15]:
+                s_dt, e_dt = parse_google_event_times(ev, tz_name)
+                if s_dt and e_dt:
+                    s_loc = s_dt.astimezone(tz)
+                    e_loc = e_dt.astimezone(tz)
+                    when = (
+                        f"{s_loc.strftime('%a %d %b')} · "
+                        f"{s_loc.strftime('%I:%M %p').lstrip('0')} – "
+                        f"{e_loc.strftime('%I:%M %p').lstrip('0')}"
+                    )
+                else:
+                    when = "All day"
+                title = escape_html(str(ev.get("summary") or "Untitled Event"))
+                loc = str(ev.get("location") or "").strip()
+                lines.append(f"• <b>{title}</b>\n  {escape_html(when)}")
+                if loc:
+                    lines.append(f"  📍 {escape_html(loc)}")
+            await self.telegram_client.send_message(chat_id=chat_id, text="\n".join(lines))
+        except CalendarPermissionError:
+            await self.telegram_client.send_message(
+                chat_id=chat_id,
+                text=(
+                    "! Google Calendar permission is not granted yet.\n"
+                    "Run /reconnect to authorize Calendar access."
+                ),
+            )
+        except Exception as exc:
+            logger.error("telegram_calendar_list_failed", error=str(exc))
+            await self.telegram_client.send_message(
+                chat_id=chat_id,
+                text=f"! Could not load calendar: {escape_html(str(exc))}",
+            )
+
+    async def _propose_manual_calendar_event(
+        self, *, chat_id: int, user_id: UUID | str, raw_text: str
+    ) -> None:
+        from app.models.db import CalendarEventStatus
+        from app.services.calendar_service import (
+            build_calendar_approval_markup,
+            format_calendar_approval_card,
+            parse_event_input,
+        )
+
+        try:
+            u_row = await self.user_repo.get_by_id(user_id)
+            tz_name = (u_row.timezone if u_row else None) or "Asia/Kolkata"
+            title, start_utc, end_utc = parse_event_input(raw_text, user_timezone=tz_name)
+            cal_svc = self._get_calendar_service()
+            conflict_summary = await cal_svc.check_conflicts(
+                user_id, start_utc, end_utc, tz_name=tz_name
+            )
+            ev = await cal_svc.calendar_repo.create_event_record(
+                user_id=user_id,
+                title=title,
+                start_at=start_utc,
+                end_at=end_utc,
+                timezone_str=tz_name,
+                conflict_summary=conflict_summary,
+                status=CalendarEventStatus.PENDING_APPROVAL,
+            )
+            await self.telegram_client.send_message(
+                chat_id=chat_id,
+                text=format_calendar_approval_card(ev, tz_name=tz_name),
+                reply_markup=build_calendar_approval_markup(ev.id),
+            )
+        except Exception as exc:
+            await self.telegram_client.send_message(
+                chat_id=chat_id,
+                text=f"! Could not parse event: {escape_html(str(exc))}",
+            )
+
+    async def _apply_calendar_event_edit(
+        self, *, chat_id: int, user_id: UUID | str, event_id: str, raw_text: str
+    ) -> None:
+        from app.models.db import CalendarEventStatus
+        from app.services.calendar_service import (
+            build_calendar_approval_markup,
+            format_calendar_approval_card,
+            parse_event_input,
+        )
+
+        try:
+            u_row = await self.user_repo.get_by_id(user_id)
+            tz_name = (u_row.timezone if u_row else None) or "Asia/Kolkata"
+            title, start_utc, end_utc = parse_event_input(raw_text, user_timezone=tz_name)
+            cal_svc = self._get_calendar_service()
+            conflict_summary = await cal_svc.check_conflicts(
+                user_id, start_utc, end_utc, tz_name=tz_name
+            )
+            updated = await cal_svc.calendar_repo.update_event_record(
+                event_id,
+                user_id,
+                {
+                    "title": title,
+                    "start_at": start_utc.isoformat(),
+                    "end_at": end_utc.isoformat(),
+                    "conflict_summary": conflict_summary,
+                    "status": CalendarEventStatus.PENDING_APPROVAL.value,
+                },
+            )
+            if updated:
+                await self.telegram_client.send_message(
+                    chat_id=chat_id,
+                    text=format_calendar_approval_card(updated, tz_name=tz_name),
+                    reply_markup=build_calendar_approval_markup(updated.id),
+                )
+        except Exception as exc:
+            await self.telegram_client.send_message(
+                chat_id=chat_id,
+                text=f"! Could not update event: {escape_html(str(exc))}",
+            )
+
+    async def _handle_calendar_callback(
+        self, *, chat_id: int, message_id: int | None, user_id: UUID | str, token: str
+    ) -> None:
+        from app.models.db import CalendarEventStatus
+        from app.services.calendar_client import CalendarPermissionError
+
+        action, target_id = token.split(":", 1)
+        cal_svc = self._get_calendar_service()
+
+        if action == "cal_approve":
+            try:
+                created = await cal_svc.approve_and_create_event(target_id, user_id)
+                link_line = (
+                    f'\n<a href="{escape_html(created.html_link)}">Open in Google Calendar</a>'
+                    if created.html_link
+                    else ""
+                )
+                await self.telegram_client.send_message(
+                    chat_id=chat_id,
+                    text=(
+                        f"✓ <b>Added to Google Calendar:</b> "
+                        f"{escape_html(created.title)}{link_line}"
+                    ),
+                )
+            except CalendarPermissionError:
+                await self.telegram_client.send_message(
+                    chat_id=chat_id,
+                    text=(
+                        "! Google Calendar permission is missing. "
+                        "Run /reconnect to grant Calendar access, then tap Add again."
+                    ),
+                )
+            except Exception as exc:
+                await self.telegram_client.send_message(
+                    chat_id=chat_id,
+                    text=f"! Could not create calendar event: {escape_html(str(exc))}",
+                )
+            return
+
+        if action == "cal_edit":
+            _PENDING_CALENDAR_EDIT_STATES[chat_id] = {
+                "user_id": user_id,
+                "event_id": target_id,
+                "created_at": time.time(),
+            }
+            await self.telegram_client.send_message(
+                chat_id=chat_id,
+                text=(
+                    "✎ <b>Edit Event Details</b>\n\n"
+                    "Reply with updated title, date, and time:\n"
+                    "<code>Sync with Alex | 2026-12-20 16:00</code>"
+                ),
+            )
+            return
+
+        if action == "cal_skip":
+            await cal_svc.calendar_repo.update_event_record(
+                target_id, user_id, {"status": CalendarEventStatus.SKIPPED.value}
+            )
+            if message_id:
+                await self.telegram_client.edit_message_text(
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    text="✕ <b>Calendar event skipped.</b>",
+                )
+            else:
+                await self.telegram_client.send_message(
+                    chat_id=chat_id, text="✕ <b>Calendar event skipped.</b>"
+                )
+            return
+
+        if action in ("cal_brief", "cal_emails"):
+            await self.telegram_client.send_message(
+                chat_id=chat_id,
+                text="◈ Use /find or /digest to view related emails and context for this meeting.",
             )

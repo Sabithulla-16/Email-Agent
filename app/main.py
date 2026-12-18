@@ -18,7 +18,7 @@ from app.core.metrics import get_metrics_registry
 from app.core.middleware import register_exception_handlers, setup_middleware
 from app.core.sentry_scrubber import sentry_before_send
 from app.db.client import check_supabase_health, close_supabase, init_supabase
-from app.queue.redis import check_redis_health, close_redis, get_redis, init_redis
+from app.queue.redis import check_redis_health, close_redis, get_redis, init_arq_pool, init_redis
 from app.services.scheduler_runner import run_direct_sync_cycle
 from app.services.telegram_client import TelegramClient
 from app.web_pages import render_home_page, render_privacy_page, render_terms_page
@@ -91,6 +91,11 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         if settings.ENVIRONMENT in ("staging", "production"):
             await close_supabase()
             raise RuntimeError(f"Mandatory Redis initialization failed: {exc}") from exc
+
+    try:
+        await init_arq_pool(settings)
+    except Exception as exc:
+        logger.warning("arq_pool_init_error", error=str(exc))
 
     # Configure Telegram webhook if in webhook mode
     if settings.TELEGRAM_MODE == "webhook":

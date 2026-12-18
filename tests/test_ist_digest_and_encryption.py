@@ -223,6 +223,7 @@ async def test_repos_encrypt_before_db_and_decrypt_on_read():
         return q
 
     user_table.upsert = _user_upsert
+    user_table.select.return_value.eq.return_value.execute = _make_exec([])
 
     client = MagicMock()
     client.table = lambda name: {

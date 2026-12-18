@@ -99,14 +99,22 @@ class FollowupService:
             return []
 
     async def list_open_followups(
-        self, user_id: UUID | str, limit: int = 25
+        self,
+        user_id: UUID | str,
+        limit: int = 25,
+        max_inactive_days: int = 3,
     ) -> list[dict[str, Any]]:
-        """List unresolved follow-ups for a user."""
+        """List open follow-ups, hiding those inactive > max_inactive_days unless due in future."""
         vault = get_token_vault()
+        now = datetime.now(UTC)
+        cutoff = now - timedelta(days=max_inactive_days)
         try:
             res = await (
                 self.client.table("followups")
-                .select("id,user_id,email_id,recipient,subject,sent_at,due_at,resolved,created_at")
+                .select(
+                    "id,user_id,email_id,recipient,subject,sent_at,due_at,"
+                    "resolved,status,created_at"
+                )
                 .eq("user_id", str(user_id))
                 .eq("resolved", False)
                 .order("due_at", desc=False)
@@ -116,6 +124,14 @@ class FollowupService:
             rows = []
             for item in res.data or []:
                 row = dict(cast(dict[str, Any], item))
+                if row.get("status") in ("resolved", "expired"):
+                    continue
+                sent_raw = row.get("sent_at") or row.get("created_at")
+                due_raw = row.get("due_at")
+                sent_dt = _parse_utc_dt(sent_raw)
+                due_dt = _parse_utc_dt(due_raw)
+                if sent_dt is not None and sent_dt < cutoff and (due_dt is None or due_dt <= now):
+                    continue
                 row["subject"] = vault.decrypt_field(row.get("subject")) or "Follow-up"
                 row["recipient"] = vault.decrypt_field(row.get("recipient")) or ""
                 rows.append(row)
@@ -161,15 +177,21 @@ class FollowupService:
         email_repo: Any | None = None,
         draft_repo: Any | None = None,
         limit: int = 5,
+        max_age_days: int = 3,
     ) -> dict[str, list[dict[str, Any]]]:
         """Compile 'People waiting on you' and 'People you are waiting on' for user_id."""
         waiting_on_you: list[dict[str, Any]] = []
         waiting_on_others: list[dict[str, Any]] = []
+        now = datetime.now(UTC)
+        age_cutoff = now - timedelta(days=max_age_days)
 
         if email_repo is not None:
             try:
                 recent_emails = await email_repo.list_by_user(user_id=user_id, limit=25)
                 for em in recent_emails:
+                    received_dt = _parse_utc_dt(getattr(em, "received_at", None))
+                    if received_dt is not None and received_dt < age_cutoff:
+                        continue
                     analysis = await email_repo.get_analysis(em.id)
                     if analysis and analysis.needs_reply:
                         # Exclude emails that already have a sent reply draft
@@ -202,9 +224,17 @@ class FollowupService:
             except Exception as exc:
                 logger.debug("radar_waiting_on_you_failed", error=str(exc))
 
-        # Commitments (promises you made) and unresolved followups
+        # Commitments stay open until completed/cancelled/genuine due_date passes
+        today = now.date()
         commitments = await self.list_open_commitments(user_id)
-        for c in commitments[:limit]:
+        for c in commitments:
+            due_raw = str(c.get("due_date") or "").strip()
+            if due_raw:
+                try:
+                    if datetime.fromisoformat(due_raw).date() < today:
+                        continue
+                except ValueError:
+                    pass
             waiting_on_others.append(
                 {
                     "type": "commitment",
@@ -212,11 +242,15 @@ class FollowupService:
                     "email_id": str(c.get("email_id") or ""),
                     "label": c.get("promise", ""),
                     "target": c.get("promised_to", "Recipient"),
-                    "due_date": str(c.get("due_date") or "Pending"),
+                    "due_date": due_raw or "Pending",
                 }
             )
+            if len(waiting_on_others) >= limit:
+                break
 
-        followups = await self.list_open_followups(user_id, limit=limit)
+        followups = await self.list_open_followups(
+            user_id, limit=limit, max_inactive_days=max_age_days
+        )
         for row in followups:
             waiting_on_others.append(
                 {
@@ -233,3 +267,18 @@ class FollowupService:
             "waiting_on_you": waiting_on_you[:limit],
             "waiting_on_others": waiting_on_others[:limit],
         }
+
+
+def _parse_utc_dt(value: Any) -> datetime | None:
+    """Parse datetime or ISO string into timezone-aware UTC datetime."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+    if isinstance(value, str) and value.strip():
+        try:
+            dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+        except ValueError:
+            return None
+    return None

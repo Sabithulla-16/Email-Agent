@@ -307,8 +307,52 @@ class DigestService:
                 )
             )
 
+        # 3b. Morning Calendar Schedule integration (single unified morning digest)
+        local_now = now_utc.astimezone(_resolve_tz(user_tz))
+        local_hour = local_now.hour
+        morning_reminder_ids: list[str] = []
+        schedule_block = ""
+        if local_hour < 12 or force:
+            try:
+                from app.db.repos.calendar_repo import CalendarRepo
+                from app.services.calendar_client import CalendarClient, CalendarPermissionError
+                from app.services.calendar_service import (
+                    CalendarService,
+                    format_morning_schedule_section,
+                )
+
+                if self.auth_service is not None:
+                    access_token = await self.auth_service.get_valid_access_token(user.id)
+                    cal_client = CalendarClient(access_token=access_token)
+                    day_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+                    today_end = day_start + timedelta(days=1)
+                    tomorrow_end = day_start + timedelta(days=2)
+                    today_events = await cal_client.list_events_in_window(
+                        day_start.astimezone(UTC), today_end.astimezone(UTC)
+                    )
+                    tomorrow_events = await cal_client.list_events_in_window(
+                        today_end.astimezone(UTC), tomorrow_end.astimezone(UTC)
+                    )
+                    cal_repo = CalendarRepo(self.user_repo.client)
+                    cal_svc = CalendarService(
+                        calendar_repo=cal_repo, auth_service=self.auth_service
+                    )
+                    morning_reminder_ids = await cal_svc.sync_today_reminders(
+                        user.id, today_events, tz_name=user_tz
+                    )
+                    schedule_block = format_morning_schedule_section(
+                        today_events, tomorrow_events, tz_name=user_tz
+                    )
+            except CalendarPermissionError:
+                from app.services.calendar_service import format_morning_schedule_section
+
+                schedule_block = format_morning_schedule_section(
+                    [], [], tz_name=user_tz, permission_missing=True
+                )
+            except Exception as exc:
+                logger.debug("digest_calendar_schedule_skipped", error=str(exc))
+
         # Include Decision & Commitment Radar on Evening Update (9 PM)
-        local_hour = now_utc.astimezone(_resolve_tz(user_tz)).hour
         if local_hour >= 18 and not force:
             try:
                 radar = await FollowupService().get_radar_summary(
@@ -359,6 +403,8 @@ class DigestService:
             show_actions=True,
         )
         full_digest_text, digest_keyboard = render_card(digest_card)
+        if schedule_block:
+            full_digest_text = f"{full_digest_text}\n\n{schedule_block}"
 
         # Record last_digest_at so subsequent 3 PM / 9 PM reports only include new emails
         if inspect.iscoroutinefunction(update_user_fn):
@@ -370,11 +416,23 @@ class DigestService:
         # 4. Dispatch to Telegram if linked (always send text; also send voice on morning/forced)
         telegram_link = await self.telegram_repo.get_link_by_user_id(user.id)
         if telegram_link and telegram_link.is_active:
-            await self.telegram_client.send_message(
+            sent_res = await self.telegram_client.send_message(
                 chat_id=telegram_link.chat_id,
                 text=full_digest_text,
                 reply_markup=digest_keyboard,
             )
+            if sent_res and morning_reminder_ids:
+                from app.db.repos.calendar_repo import CalendarRepo
+
+                cal_repo = CalendarRepo(self.user_repo.client)
+                tg_msg_id = sent_res.get("message_id") if isinstance(sent_res, dict) else None
+                for rem_id in morning_reminder_ids:
+                    try:
+                        await cal_repo.mark_reminder_sent(
+                            rem_id, user.id, telegram_message_id=tg_msg_id
+                        )
+                    except Exception as rem_exc:
+                        logger.warning("morning_reminder_mark_sent_failed", error=str(rem_exc))
 
             should_send_voice = (
                 include_voice if include_voice is not None else is_voice_enabled(user.prefs)

@@ -1,7 +1,7 @@
 """Tests for Features 2, 3, 4, and 5 (Radar, Unsubscribe, Encrypted Search, Voice Briefing)."""
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -80,7 +80,7 @@ async def test_radar_summary_combines_waiting_on_you_and_others():
             "id": str(uuid.uuid4()),
             "promise": vault.encrypt_field("Send Q4 deck"),
             "promised_to": vault.encrypt_field("Bob"),
-            "due_date": "2026-11-28",
+            "due_date": (now + timedelta(days=5)).date().isoformat(),
         }
     ]
     followups_res = MagicMock()

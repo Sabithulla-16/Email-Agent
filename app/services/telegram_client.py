@@ -223,10 +223,16 @@ class TelegramClient:
                     continue
 
                 if not data.get("ok"):
+                    desc = str(data.get("description", ""))
                     if endpoint == "deleteMessage":
                         logger.debug("telegram_delete_message_ignored", data=data)
                         return None
-                    desc = str(data.get("description", ""))
+                    if endpoint == "answerCallbackQuery" and (
+                        "query is too old" in desc.lower()
+                        or "response timeout expired" in desc.lower()
+                    ):
+                        logger.debug("telegram_callback_query_expired", description=desc)
+                        return None
                     if "can't parse entities" in desc and payload.get("parse_mode"):
                         logger.warning("telegram_html_parse_fallback_plain", description=desc)
                         payload = {k: v for k, v in payload.items() if k != "parse_mode"}

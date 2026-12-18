@@ -421,6 +421,72 @@ class DeliveryAttemptRow(BaseModel):
     created_at: datetime
 
 
+class CalendarEventStatus(StrEnum):
+    PENDING_APPROVAL = "pending_approval"
+    EDITING = "editing"
+    CREATED = "created"
+    CANCELLED = "cancelled"
+    SKIPPED = "skipped"
+    EXPIRED = "expired"
+
+
+class CalendarReminderType(StrEnum):
+    MORNING = "morning"
+    PRE_MEETING_30M = "pre_meeting_30m"
+
+
+class CalendarReminderStatus(StrEnum):
+    PENDING = "pending"
+    SENDING = "sending"
+    SENT = "sent"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"
+
+
+class CalendarEventRow(BaseModel):
+    model_config = ConfigDict(from_attributes=True, extra="ignore")
+    id: UUID
+    user_id: UUID
+    email_id: UUID | None = None
+    google_event_id: str | None = None
+    html_link: str | None = None
+    title: str
+    start_at: datetime
+    end_at: datetime
+    timezone: str = "Asia/Kolkata"
+    location: str = ""
+    description: str = ""
+    participants: list[str] = Field(default_factory=list)
+    conflict_summary: str | None = None
+    status: CalendarEventStatus = CalendarEventStatus.PENDING_APPROVAL
+    created_at: datetime
+    updated_at: datetime
+
+
+class CalendarReminderRow(BaseModel):
+    model_config = ConfigDict(from_attributes=True, extra="ignore")
+    id: UUID
+    user_id: UUID
+    calendar_event_id: UUID | None = None
+    google_event_id: str
+    event_title: str
+    event_start_at: datetime
+    event_end_at: datetime
+    event_location: str = ""
+    html_link: str | None = None
+    related_email_id: UUID | None = None
+    reminder_type: CalendarReminderType
+    scheduled_for: datetime
+    status: CalendarReminderStatus = CalendarReminderStatus.PENDING
+    attempt_count: int = 0
+    last_failure: str | None = None
+    sent_at: datetime | None = None
+    telegram_message_id: int | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
 # -----------------------------------------------------------------------------
 # Notification & Rule Models
 # -----------------------------------------------------------------------------

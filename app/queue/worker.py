@@ -16,6 +16,7 @@ from app.core.config import get_settings, validate_startup_config
 from app.core.logging import setup_logging
 from app.core.sentry_scrubber import sentry_before_send
 from app.db.client import close_supabase, get_supabase, init_supabase
+from app.db.repos.calendar_repo import CalendarRepo
 from app.db.repos.delivery_repo import DeliveryRepo
 from app.db.repos.draft_repo import DraftRepo
 from app.db.repos.email_repo import EmailRepo
@@ -25,6 +26,11 @@ from app.db.repos.user_repo import UserRepo
 from app.models.db import UserUpdate
 from app.services.approval_service import ApprovalService
 from app.services.auth_service import AuthService
+from app.services.calendar_service import (
+    CalendarService,
+    build_calendar_approval_markup,
+    format_calendar_approval_card,
+)
 from app.services.digest_service import (
     DEFAULT_DIGEST_SLOTS,
     DigestService,
@@ -81,6 +87,7 @@ async def startup(ctx: dict[str, Any]) -> None:
     email_repo = EmailRepo(client)
     draft_repo = DraftRepo(client)
     delivery_repo = DeliveryRepo(client)
+    calendar_repo = CalendarRepo(client)
     telegram_repo = TelegramRepo(client)
     rule_repo = RuleRepo(client)
 
@@ -116,10 +123,31 @@ async def startup(ctx: dict[str, Any]) -> None:
         settings=settings,
     )
 
+    from app.services.telegram_service import TelegramService
+
+    cal_svc = CalendarService(
+        calendar_repo=calendar_repo,
+        auth_service=auth_svc,
+        groq_service=groq_svc,
+    )
+    tg_svc = TelegramService(
+        telegram_repo=telegram_repo,
+        user_repo=user_repo,
+        email_repo=email_repo,
+        draft_repo=draft_repo,
+        approval_service=approval_svc,
+        notification_service=notif_svc,
+        auth_service=auth_svc,
+        settings=settings,
+    )
+
     ctx["user_repo"] = user_repo
     ctx["email_repo"] = email_repo
     ctx["draft_repo"] = draft_repo
     ctx["delivery_repo"] = delivery_repo
+    ctx["calendar_repo"] = calendar_repo
+    ctx["calendar_service"] = cal_svc
+    ctx["telegram_service"] = tg_svc
     ctx["telegram_repo"] = telegram_repo
     ctx["rule_repo"] = rule_repo
     ctx["sync_service"] = sync_svc
@@ -236,6 +264,35 @@ async def run_user_sync_pipeline(ctx: dict[str, Any], user_id: str) -> dict[str,
                     error=str(exc),
                 )
                 continue
+
+            # Propose approval-gated Google Calendar event if email mentions date+time
+            cal_svc: CalendarService | None = ctx.get("calendar_service")
+            telegram_repo_ctx: TelegramRepo | None = ctx.get("telegram_repo")
+            tg_svc_ctx: Any = ctx.get("telegram_service")
+            if cal_svc is not None and u_row is not None:
+                try:
+                    cal_ev = await cal_svc.propose_event_from_email(
+                        user_id=user_id,
+                        email=full_email,
+                        user_timezone=u_row.timezone or "Asia/Kolkata",
+                        api_key=user_groq_key,
+                    )
+                    if (
+                        cal_ev is not None
+                        and telegram_repo_ctx is not None
+                        and tg_svc_ctx is not None
+                    ):
+                        tg_link = await telegram_repo_ctx.get_link_by_user_id(user_id)
+                        if tg_link and tg_link.is_active:
+                            await tg_svc_ctx.telegram_client.send_message(
+                                chat_id=tg_link.chat_id,
+                                text=format_calendar_approval_card(
+                                    cal_ev, tz_name=u_row.timezone or "Asia/Kolkata"
+                                ),
+                                reply_markup=build_calendar_approval_markup(cal_ev.id),
+                            )
+                except Exception as cal_exc:
+                    logger.warning("pipeline_calendar_proposal_failed", error=str(cal_exc))
 
             # Check if reply draft should be generated
             if stored_analysis.needs_reply and not any(
@@ -444,6 +501,139 @@ async def scheduler_cron_job(ctx: dict[str, Any]) -> dict[str, Any]:
     return {"claimed_users": claimed_count, "synced_users": synced_users}
 
 
+async def process_telegram_webhook_job(
+    ctx: dict[str, Any], update_payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Process an incoming Telegram webhook update persistently via ARQ."""
+    structlog.contextvars.bind_contextvars(job_id=ctx.get("job_id", "tg_webhook"))
+    tg_svc = ctx.get("telegram_service")
+    if tg_svc is None:
+        return {"status": "missing_telegram_service"}
+    try:
+        await tg_svc.process_webhook_update(update_payload)
+        return {"status": "ok"}
+    except Exception as exc:
+        logger.error("telegram_webhook_job_failed", error=str(exc))
+        if int(ctx.get("job_try", 1)) >= WorkerSettings.max_tries:
+            # Dead-letter notification on final failure
+            msg = update_payload.get("message") or (update_payload.get("callback_query") or {}).get(
+                "message"
+            )
+            chat_id = (msg or {}).get("chat", {}).get("id")
+            if chat_id:
+                with suppress(Exception):
+                    await tg_svc.telegram_client.send_message(
+                        chat_id=chat_id,
+                        text="⚠ Failed to process your request after retries. Please try again.",
+                    )
+            return {"status": "dead_lettered", "error": str(exc)}
+        raise Retry(defer=_retry_delay_seconds(ctx)) from exc
+
+
+async def calendar_reminders_cron_job(ctx: dict[str, Any]) -> dict[str, int]:
+    """Expire overdue 30m reminders and dispatch due pre-meeting 30-minute alerts."""
+    import html as _html
+    from datetime import timedelta
+
+    from app.models.db import CalendarReminderType
+    from app.services.calendar_client import CalendarClient
+    from app.services.calendar_service import _safe_tz, parse_google_event_times
+
+    cal_repo: CalendarRepo | None = ctx.get("calendar_repo")
+    user_repo: UserRepo | None = ctx.get("user_repo")
+    telegram_repo: TelegramRepo | None = ctx.get("telegram_repo")
+    tg_svc = ctx.get("telegram_service")
+    if not (cal_repo and user_repo and telegram_repo and tg_svc):
+        return {"expired": 0, "sent": 0}
+
+    now = datetime.now(UTC)
+    expired_count = await cal_repo.expire_overdue_30m_reminders(now)
+    due = await cal_repo.list_due_reminders(now, limit=50)
+    sent_count = 0
+
+    for rem in due:
+        if rem.reminder_type != CalendarReminderType.PRE_MEETING_30M:
+            continue
+        if rem.event_start_at <= now:
+            await cal_repo.expire_overdue_30m_reminders(now)
+            continue
+        claimed = await cal_repo.claim_reminder_for_sending(rem)
+        if not claimed:
+            continue
+        try:
+            tg_link = await telegram_repo.get_link_by_user_id(rem.user_id)
+            if not tg_link or not tg_link.is_active:
+                await cal_repo.cancel_pending_reminders(rem.user_id, rem.google_event_id)
+                continue
+
+            auth_svc = tg_svc.approval_service.auth_service
+            token = await auth_svc.get_valid_access_token(rem.user_id)
+            cal_client = CalendarClient(access_token=token)
+            live_ev = await cal_client.get_event(rem.google_event_id)
+            if live_ev is None:
+                await cal_repo.cancel_pending_reminders(rem.user_id, rem.google_event_id)
+                continue
+
+            u_row = await user_repo.get_by_id(rem.user_id)
+            tz_name = (u_row.timezone if u_row else None) or "Asia/Kolkata"
+            live_start, live_end = parse_google_event_times(live_ev, tz_name)
+            if live_start and abs((live_start - rem.event_start_at).total_seconds()) > 60:
+                await cal_repo.cancel_pending_reminders(rem.user_id, rem.google_event_id)
+                if live_start > now and live_end:
+                    await cal_repo.upsert_reminder(
+                        user_id=rem.user_id,
+                        google_event_id=rem.google_event_id,
+                        event_title=str(live_ev.get("summary") or rem.event_title),
+                        event_start_at=live_start,
+                        event_end_at=live_end,
+                        event_location=str(live_ev.get("location") or rem.event_location),
+                        html_link=live_ev.get("htmlLink") or rem.html_link,
+                        calendar_event_id=rem.calendar_event_id,
+                        related_email_id=rem.related_email_id,
+                        reminder_type=CalendarReminderType.PRE_MEETING_30M,
+                        scheduled_for=live_start - timedelta(minutes=30),
+                    )
+                continue
+
+            tz = _safe_tz(tz_name)
+            s_loc = rem.event_start_at.astimezone(tz).strftime("%I:%M %p").lstrip("0")
+            e_loc = rem.event_end_at.astimezone(tz).strftime("%I:%M %p").lstrip("0")
+            lines = [
+                "⏰ <b>MEETING IN 30 MINUTES</b>\n",
+                f"<b>{_html.escape(rem.event_title)}</b>\n",
+                f"<b>Time:</b> {s_loc} – {e_loc}",
+            ]
+            if rem.event_location:
+                lines.append(f"<b>Location:</b> {_html.escape(rem.event_location)}")
+            lines.append("\nYour meeting briefing is ready.")
+
+            row_btns: list[dict[str, str]] = [
+                {"text": "View Briefing", "callback_data": f"cal_brief:{rem.id}"},
+                {"text": "Related Emails", "callback_data": f"cal_emails:{rem.id}"},
+            ]
+            if rem.html_link:
+                row_btns.append({"text": "Open Calendar Event", "url": rem.html_link})
+
+            res = await tg_svc.telegram_client.send_message(
+                chat_id=tg_link.chat_id,
+                text="\n".join(lines),
+                reply_markup={"inline_keyboard": [row_btns]},
+            )
+            if res:
+                msg_id = res.get("message_id") if isinstance(res, dict) else None
+                await cal_repo.mark_reminder_sent(rem.id, rem.user_id, telegram_message_id=msg_id)
+                sent_count += 1
+            else:
+                await cal_repo.mark_reminder_failed(
+                    rem.id, rem.user_id, "Telegram delivery returned empty"
+                )
+        except Exception as exc:
+            logger.warning("calendar_30m_reminder_failed", reminder_id=str(rem.id), error=str(exc))
+            await cal_repo.mark_reminder_failed(rem.id, rem.user_id, str(exc))
+
+    return {"expired": expired_count, "sent": sent_count}
+
+
 async def retention_cron_job(ctx: dict[str, Any]) -> dict[str, int]:
     """Daily retention cleanup cron job with bounded retry on failure."""
     structlog.contextvars.bind_contextvars(job_id=ctx.get("job_id", "retention"))
@@ -459,9 +649,17 @@ async def retention_cron_job(ctx: dict[str, Any]) -> dict[str, int]:
 # Worker Settings Class for CLI execution: `arq app.queue.worker.WorkerSettings`
 # -----------------------------------------------------------------------------
 class WorkerSettings:
-    functions = [run_user_sync_pipeline, run_user_digest, scheduler_cron_job, retention_cron_job]
+    functions = [
+        run_user_sync_pipeline,
+        run_user_digest,
+        scheduler_cron_job,
+        retention_cron_job,
+        process_telegram_webhook_job,
+        calendar_reminders_cron_job,
+    ]
     cron_jobs = [
         cron(scheduler_cron_job, minute=set(range(0, 60, 5))),
+        cron(calendar_reminders_cron_job, minute=set(range(0, 60, 2))),
         cron(retention_cron_job, hour={3}, minute={0}),
     ]
     redis_settings = RedisSettings.from_dsn(get_settings().REDIS_URL)

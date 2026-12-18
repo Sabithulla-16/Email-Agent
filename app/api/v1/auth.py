@@ -51,10 +51,11 @@ async def google_auth_start(
         code_challenge=challenge, state=state, prompt_consent=True
     )
 
-    # Store code_verifier in short-lived HttpOnly cookie (10 min)
+    # Clear any stale OAuth verifier cookie before setting a fresh one (state-fixation guard)
+    is_secure = settings.ENVIRONMENT in ("staging", "production")
     cookie_kwargs = {
         "httponly": True,
-        "secure": settings.ENVIRONMENT in ("staging", "production"),
+        "secure": is_secure,
         "samesite": "lax",
         "max_age": 600,
         "path": "/",
@@ -63,9 +64,15 @@ async def google_auth_start(
     # If link_token is present or redirect=True, immediately redirect user to Google consent page
     if redirect or verified_chat_id is not None:
         red_resp = RedirectResponse(url=auth_url, status_code=status.HTTP_302_FOUND)
+        red_resp.delete_cookie(
+            "oauth_verifier", path="/", httponly=True, secure=is_secure, samesite="lax"
+        )
         red_resp.set_cookie("oauth_verifier", verifier, **cookie_kwargs)  # type: ignore[arg-type]
         return red_resp
 
+    response.delete_cookie(
+        "oauth_verifier", path="/", httponly=True, secure=is_secure, samesite="lax"
+    )
     response.set_cookie("oauth_verifier", verifier, **cookie_kwargs)  # type: ignore[arg-type]
     return {
         "authorization_url": auth_url,

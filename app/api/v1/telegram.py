@@ -24,6 +24,7 @@ from app.db.repos.email_repo import EmailRepo
 from app.db.repos.telegram_repo import TelegramRepo
 from app.db.repos.user_repo import UserRepo
 from app.models.db import UserRow
+from app.queue.redis import get_arq_pool
 from app.services.approval_service import ApprovalService
 from app.services.audit_service import record_audit_safe
 from app.services.auth_service import AuthService
@@ -169,5 +170,13 @@ async def telegram_webhook(
     verify_telegram_ip(request, get_settings())
 
     update_payload = await request.json()
+    arq_pool = get_arq_pool()
+    if arq_pool is not None:
+        try:
+            await arq_pool.enqueue_job("process_telegram_webhook_job", update_payload)
+            return {"ok": True}
+        except Exception as exc:
+            logger.warning("telegram_webhook_arq_enqueue_failed_fallback", error=str(exc))
+
     background_tasks.add_task(telegram_service.process_webhook_update, update_payload)
     return {"ok": True}

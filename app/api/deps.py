@@ -74,7 +74,9 @@ async def get_current_user(
         )
         raise UnauthorizedError("Authentication required. Please sign in.")
 
-    return await auth_service.authenticate_session(raw_token)
+    user = await auth_service.authenticate_session(raw_token)
+    structlog.contextvars.bind_contextvars(user_id=str(user.id))
+    return user
 
 
 def verify_csrf(

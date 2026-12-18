@@ -134,8 +134,12 @@ async def handle_pending(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         )
         return
 
+    email_ids = [draft.email_id for draft in pending_drafts if getattr(draft, "email_id", None)]
+    emails = await email_repo.get_by_ids(email_ids, link.user_id)
+    email_map = {str(em.id): em for em in emails}
+
     for draft in pending_drafts:
-        email = await email_repo.get_by_id(draft.email_id)
+        email = email_map.get(str(draft.email_id))
         sender = email.sender_email if email else "Unknown"
         subject = draft.subject or (email.subject if email else "No Subject")
 
