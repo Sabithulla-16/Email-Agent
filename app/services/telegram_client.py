@@ -270,9 +270,7 @@ class TelegramClient:
         """Send message to Telegram chat. Truncates gracefully if text exceeds 4096 chars."""
         final_text = text
         if len(final_text) > MAX_MESSAGE_LENGTH:
-            suffix = (
-                f"\n\n<i>[Message truncated — view in web: {self.settings.FRONTEND_BASE_URL}]</i>"
-            )
+            suffix = "\n\n<i>[Message truncated]</i>"
             if parse_mode == "HTML":
                 final_text = _truncate_html_safely(final_text, MAX_MESSAGE_LENGTH, suffix)
             else:
@@ -282,6 +280,7 @@ class TelegramClient:
             "chat_id": chat_id,
             "text": final_text,
             "parse_mode": parse_mode,
+            "disable_web_page_preview": True,
         }
         if reply_markup:
             payload["reply_markup"] = reply_markup

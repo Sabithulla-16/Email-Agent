@@ -45,6 +45,25 @@ def test_parse_event_input_formats() -> None:
     assert t2 == "Project Discussion"
     assert (e2 - s2) == timedelta(hours=1)
 
+    t3, s3, e3 = parse_event_input(
+        "Webinar | 22nd December 2026 4PM-5:30PM", user_timezone="Asia/Kolkata", now=fixed_now
+    )
+    assert t3 == "Webinar"
+    assert (e3 - s3) == timedelta(minutes=90)
+
+    # Partial edit preserves existing title and date
+    t4, s4, e4 = parse_event_input(
+        "4pm",
+        user_timezone="Asia/Kolkata",
+        now=fixed_now,
+        default_title="Existing Title",
+        default_start_at=s3,
+        default_duration_mins=45,
+    )
+    assert t4 == "Existing Title"
+    assert s4.date() == s3.date()
+    assert (e4 - s4) == timedelta(minutes=45)
+
 
 def test_format_morning_schedule_section() -> None:
     empty = format_morning_schedule_section([], [], tz_name="Asia/Kolkata")

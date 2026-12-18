@@ -599,7 +599,7 @@ async def calendar_reminders_cron_job(ctx: dict[str, Any]) -> dict[str, int]:
             s_loc = rem.event_start_at.astimezone(tz).strftime("%I:%M %p").lstrip("0")
             e_loc = rem.event_end_at.astimezone(tz).strftime("%I:%M %p").lstrip("0")
             lines = [
-                "⏰ <b>MEETING IN 30 MINUTES</b>\n",
+                "▸ <b>MEETING IN 30 MINUTES</b>\n",
                 f"<b>{_html.escape(rem.event_title)}</b>\n",
                 f"<b>Time:</b> {s_loc} – {e_loc}",
             ]

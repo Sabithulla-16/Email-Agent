@@ -26,7 +26,46 @@ from app.services.redactor import redact_sensitive_data
 logger = structlog.get_logger("app.services.calendar")
 
 _TIME_RE = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", re.IGNORECASE)
+_TIME_RANGE_RE = re.compile(
+    r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*[-–to]+\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b",
+    re.IGNORECASE,
+)
 _ISO_DT_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})(?:[T\s](\d{1,2}:\d{2}))?\b")
+_DMY_DATE_RE = re.compile(r"\b(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\b")
+_MONTH_MAP = {
+    "jan": 1,
+    "january": 1,
+    "feb": 2,
+    "february": 2,
+    "mar": 3,
+    "march": 3,
+    "apr": 4,
+    "april": 4,
+    "may": 5,
+    "jun": 6,
+    "june": 6,
+    "jul": 7,
+    "july": 7,
+    "aug": 8,
+    "august": 8,
+    "sep": 9,
+    "sept": 9,
+    "september": 9,
+    "oct": 10,
+    "october": 10,
+    "nov": 11,
+    "november": 11,
+    "dec": 12,
+    "december": 12,
+}
+_TEXT_DATE_DM_RE = re.compile(
+    r"\b(\d{1,2})(?:st|nd|rd|th)?\s+([a-zA-Z]{3,9})(?:[,\s]+(\d{4}))?\b",
+    re.IGNORECASE,
+)
+_TEXT_DATE_MD_RE = re.compile(
+    r"\b([a-zA-Z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?(?:[,\s]+(\d{4}))?\b",
+    re.IGNORECASE,
+)
 _DUR_MIN_RE = re.compile(r"\b(\d{1,3})\s*(?:m|min|mins|minutes)\b", re.IGNORECASE)
 _DUR_HR_RE = re.compile(r"\b(\d{1,2})\s*(?:h|hr|hrs|hours)\b", re.IGNORECASE)
 
@@ -74,10 +113,14 @@ def parse_event_input(
     *,
     user_timezone: str = "Asia/Kolkata",
     now: datetime | None = None,
+    default_title: str | None = None,
+    default_start_at: datetime | None = None,
+    default_duration_mins: int = 60,
 ) -> tuple[str, datetime, datetime]:
     """Parse '/event' input like 'Design Review tomorrow 3pm' or 'Project | 2026-12-20 15:00'.
 
-    Returns (title, start_at_utc, end_at_utc). Defaults duration to 1 hour.
+    Supports natural dates (today, tomorrow, 22 Dec 2026, 20/12/2026), time ranges (4pm-5pm),
+    and partial edit preservation when default_title / default_start_at are supplied.
     """
     tz = _safe_tz(user_timezone)
     local_now = (now or datetime.now(UTC)).astimezone(tz)
@@ -85,21 +128,21 @@ def parse_event_input(
     if not text:
         raise ValueError("Please provide an event title and date/time.")
 
-    # Split optional pipe delimiter: "Title | date/time"
     if "|" in text:
         title_part, when_part = [p.strip() for p in text.split("|", 1)]
     else:
         title_part, when_part = text, text
 
-    # Duration (default 60 minutes)
-    duration_mins = 60
+    duration_mins = default_duration_mins
     if m_hr := _DUR_HR_RE.search(when_part):
         duration_mins = max(15, min(480, int(m_hr.group(1)) * 60))
     elif m_min := _DUR_MIN_RE.search(when_part):
         duration_mins = max(15, min(480, int(m_min.group(1))))
 
-    target_date = local_now.date()
-    parsed_hour, parsed_min = 9, 0
+    base_local = default_start_at.astimezone(tz) if default_start_at else None
+    target_date = base_local.date() if base_local else local_now.date()
+    parsed_hour = base_local.hour if base_local else 9
+    parsed_min = base_local.minute if base_local else 0
     matched_spans: list[tuple[int, int]] = []
 
     if iso_m := _ISO_DT_RE.search(when_part):
@@ -108,6 +151,12 @@ def parse_event_input(
         if iso_m.group(2):
             hh, mm = iso_m.group(2).split(":")
             parsed_hour, parsed_min = int(hh), int(mm)
+    elif dmy_m := _DMY_DATE_RE.search(when_part):
+        d, m, y = int(dmy_m.group(1)), int(dmy_m.group(2)), int(dmy_m.group(3))
+        if y < 100:
+            y += 2000
+        target_date = datetime(y, m, d).date()
+        matched_spans.append(dmy_m.span())
     else:
         lower = when_part.lower()
         if "tomorrow" in lower:
@@ -118,14 +167,46 @@ def parse_event_input(
             target_date = local_now.date()
             idx = lower.find("today")
             matched_spans.append((idx, idx + len("today")))
+        elif dm_m := _TEXT_DATE_DM_RE.search(when_part):
+            mon = _MONTH_MAP.get(dm_m.group(2).lower())
+            if mon:
+                yr = int(dm_m.group(3)) if dm_m.group(3) else local_now.year
+                target_date = datetime(yr, mon, int(dm_m.group(1))).date()
+                matched_spans.append(dm_m.span())
+        elif md_m := _TEXT_DATE_MD_RE.search(when_part):
+            mon = _MONTH_MAP.get(md_m.group(1).lower())
+            if mon:
+                yr = int(md_m.group(3)) if md_m.group(3) else local_now.year
+                target_date = datetime(yr, mon, int(md_m.group(2))).date()
+                matched_spans.append(md_m.span())
 
-        # Look for explicit time like 3pm, 15:00, 9:30 am
+    # Time range (e.g. 4pm-5pm or 16:00-17:30) or single time (e.g. 3pm, 15:00)
+    if tr_m := _TIME_RANGE_RE.search(when_part):
+        s_h, s_m = int(tr_m.group(1)), int(tr_m.group(2) or 0)
+        s_ampm = (tr_m.group(3) or tr_m.group(6) or "").lower()
+        e_h, e_m = int(tr_m.group(4)), int(tr_m.group(5) or 0)
+        e_ampm = (tr_m.group(6) or "").lower()
+        if s_ampm == "pm" and s_h < 12:
+            s_h += 12
+        elif s_ampm == "am" and s_h == 12:
+            s_h = 0
+        if e_ampm == "pm" and e_h < 12:
+            e_h += 12
+        elif e_ampm == "am" and e_h == 12:
+            e_h = 0
+        if 0 <= s_h <= 23 and 0 <= e_h <= 23:
+            parsed_hour, parsed_min = s_h, s_m
+            diff = (e_h * 60 + e_m) - (s_h * 60 + s_m)
+            if diff > 0:
+                duration_mins = max(15, min(480, diff))
+            matched_spans.append(tr_m.span())
+    elif not (iso_m and iso_m.group(2)):
         for tm in _TIME_RE.finditer(when_part):
             hh = int(tm.group(1))
             mm = int(tm.group(2) or 0)
             ampm = (tm.group(3) or "").lower()
             if not ampm and tm.group(2) is None:
-                continue  # Avoid matching bare numbers without :mm or am/pm
+                continue
             if ampm == "pm" and hh < 12:
                 hh += 12
             elif ampm == "am" and hh == 12:
@@ -136,14 +217,15 @@ def parse_event_input(
                 break
 
     if title_part == when_part and matched_spans:
-        # Strip matched date/time tokens from inline title
         cleaned = title_part
         for s, e in sorted(matched_spans, reverse=True):
             cleaned = (cleaned[:s] + " " + cleaned[e:]).strip()
         cleaned = re.sub(r"\s+(?:at|on|for)\s*$", "", cleaned, flags=re.IGNORECASE).strip()
-        title = cleaned or "Scheduled Event"
+        cleaned = re.sub(r"^title:\s*", "", cleaned, flags=re.IGNORECASE).strip()
+        title = cleaned or default_title or "Scheduled Event"
     else:
-        title = title_part or "Scheduled Event"
+        cleaned_tp = re.sub(r"^title:\s*", "", title_part, flags=re.IGNORECASE).strip()
+        title = cleaned_tp or default_title or "Scheduled Event"
 
     start_local = datetime.combine(target_date, time(parsed_hour, parsed_min), tzinfo=tz)
     end_local = start_local + timedelta(minutes=duration_mins)
@@ -191,7 +273,7 @@ def format_calendar_approval_card(
     if event.participants:
         parts.append(f"<b>Participants:</b> {html.escape(', '.join(event.participants[:4]))}")
     if event.conflict_summary:
-        parts.append(f"\n⚠ <b>Conflict:</b> {html.escape(event.conflict_summary)}")
+        parts.append(f"\n! <b>Conflict:</b> {html.escape(event.conflict_summary)}")
     return "\n".join(parts)
 
 
@@ -218,12 +300,12 @@ def format_morning_schedule_section(
     """Format '📅 TODAY'S SCHEDULE' block for integration into the morning digest."""
     if permission_missing:
         return (
-            "📅 <b>TODAY'S SCHEDULE</b>\n"
+            "▸ <b>TODAY'S SCHEDULE</b>\n"
             "<i>Calendar access not yet granted. Run /reconnect to include your schedule.</i>"
         )
 
     tz = _safe_tz(tz_name)
-    lines = ["📅 <b>TODAY'S SCHEDULE</b>"]
+    lines = ["▸ <b>TODAY'S SCHEDULE</b>"]
     if not today_events:
         lines.append("No Calendar events scheduled for today.")
     else:

@@ -1591,6 +1591,15 @@ class TelegramService:
                 await self.telegram_client.send_message(
                     chat_id=chat_id, text="✕ Draft creation cancelled."
                 )
+            elif (
+                chat_id in _PENDING_CALENDAR_CREATE_STATES
+                or chat_id in _PENDING_CALENDAR_EDIT_STATES
+            ):
+                _PENDING_CALENDAR_CREATE_STATES.pop(chat_id, None)
+                _PENDING_CALENDAR_EDIT_STATES.pop(chat_id, None)
+                await self.telegram_client.send_message(
+                    chat_id=chat_id, text="✕ Calendar event action cancelled."
+                )
             elif chat_id in _PENDING_SCHEDULE_STATES or chat_id in _PENDING_SCHEDULE_EDIT_STATES:
                 _PENDING_SCHEDULE_STATES.pop(chat_id, None)
                 _PENDING_SCHEDULE_EDIT_STATES.pop(chat_id, None)
@@ -2119,44 +2128,47 @@ class TelegramService:
                 chat_id=chat_id,
                 text=(
                     "◈ <b>Email Agent — Command Reference</b>\n\n"
-                    "<b>▸ Compose &amp; Schedule</b>\n"
-                    "• <code>/create &lt;to&gt; &lt;notes&gt;</code> — "
-                    "Draft a new email for review\n"
-                    "• <code>/schedule</code> — "
-                    "Guided 3-step email scheduler (sends automatically at scheduled time)\n"
+                    "<b>▸ Emails, Drafts &amp; Scheduling</b>\n"
+                    "• <code>/pending</code> — Review and approve reply drafts\n"
+                    "• <code>/create &lt;to&gt; &lt;notes&gt;</code> — Draft a new email "
+                    "(e.g. <code>/create alex@co.com Send Q4 update</code>)\n"
+                    "• <code>/schedule</code> — Guided step-by-step email scheduler "
+                    "(sends automatically at scheduled time)\n"
                     "• <code>/manage</code> (or <code>/scheduled</code>) — "
-                    "Edit, reschedule, or cancel pending emails\n"
+                    "Edit, reschedule, or cancel scheduled emails\n"
+                    "• <code>/export</code> — Download a CSV report of your emails\n\n"
+                    "<b>▸ Google Calendar</b>\n"
                     "• <code>/event &lt;title&gt; | &lt;date/time&gt;</code> — "
-                    "Create a Google Calendar event (with conflict check &amp; approval)\n"
-                    "• <code>/calendar</code> (<code>today</code> / <code>tomorrow</code>) — "
-                    "View upcoming Google Calendar events\n"
-                    "• <code>/export</code> — Download a lightweight CSV email report\n"
-                    "• <code>/pending</code> — Review and approve waiting reply drafts\n"
-                    "• <code>/cancel</code> — Cancel an active /create or /schedule flow\n\n"
+                    "Create a calendar event with conflict check &amp; approval\n"
+                    "  <i>Examples:</i> <code>/event Design Review tomorrow 3pm</code>, "
+                    "<code>/event Sync | 2026-12-20 15:00</code>, or <code>/event</code>\n"
+                    "• <code>/calendar</code> — View events for today &amp; next 3 days\n"
+                    "• <code>/calendar today</code> / <code>/calendar tomorrow</code> "
+                    "(or <code>/events</code>) — View specific day schedule\n\n"
                     "<b>▸ Inbox Intelligence</b>\n"
-                    "• <code>/ask &lt;question&gt;</code> — Ask AI anything about your emails\n"
-                    "• <code>/find &lt;keyword&gt;</code> — Search your encrypted email archive\n"
-                    "• <code>/radar</code> — See who is waiting on you &amp; open follow-ups\n"
-                    "• <code>/followups</code> — List tracked promises &amp; commitments\n"
-                    "• <code>/urgent</code> — Show high-priority unread emails\n"
+                    "• <code>/ask &lt;question&gt;</code> — Ask AI about your emails\n"
+                    "• <code>/find &lt;keyword&gt;</code> — Search your synced emails\n"
+                    "• <code>/radar</code> — Recent replies needed &amp; active follow-ups\n"
+                    "• <code>/followups</code> — View open promises &amp; follow-ups\n"
+                    "• <code>/urgent</code> — High-priority unread emails\n"
                     "• <code>/unsubscribe</code> — One-tap newsletter purge "
                     "(sends unsubscribe request automatically)\n\n"
                     "<b>▸ Sync, Digests &amp; Voice</b>\n"
-                    "• <code>/sync</code> — Pull new emails from Gmail now\n"
-                    "• <code>/digest</code> — Compile and send email digest now\n"
-                    "• <code>/voice</code> — Send text + audio briefing now\n"
-                    "  <i>Options:</i> <code>/voice list</code>, <code>/voice &lt;name&gt;</code>, "
-                    "<code>/voice on|off</code>\n\n"
-                    "<b>▸ Account &amp; Security</b>\n"
+                    "• <code>/sync</code> — Sync new emails from Gmail now\n"
+                    "• <code>/digest</code> — Send your email &amp; schedule digest now\n"
+                    "• <code>/voice</code> — Send text + audio briefing "
+                    "(<code>/voice list</code>, <code>/voice on|off</code>)\n\n"
+                    "<b>▸ Account &amp; Editing Controls</b>\n"
                     "• <code>/signature &lt;text&gt;</code> — Set or clear your email signature\n"
-                    "• <code>/setkey &lt;gsk_...&gt;</code> — Set personal Groq API key\n"
-                    "• <code>/mykey</code> / <code>/removekey</code> — Check or remove Groq key\n"
-                    "• <code>/snooze &lt;hours&gt;</code> / <code>/mute</code> — Pause alerts\n"
-                    "• <code>/settings</code> — View notification preferences\n"
-                    "• <code>/reconnect</code> — Re-authorize Gmail permissions\n"
-                    "• <code>/disconnect</code> — Unlink this Telegram chat\n\n"
-                    "<i>Tip: Send any plain message to ask about your inbox, "
-                    "or send a voice note to revise a draft.</i>"
+                    "• <code>/setkey &lt;gsk_...&gt;</code> / <code>/mykey</code> / "
+                    "<code>/removekey</code> — Manage personal Groq API key\n"
+                    "• <code>/snooze &lt;hours&gt;</code> / <code>/mute</code> / "
+                    "<code>/settings</code> — Notification controls\n"
+                    "• <code>/reconnect</code> — Re-authorize Gmail &amp; Calendar permissions\n"
+                    "• <code>/disconnect</code> — Unlink this Telegram chat\n"
+                    "• <code>/cancel</code> — Exit any active draft, schedule, or event edit\n\n"
+                    "<i>Tip: When editing an event or draft, simply reply with your change "
+                    "(e.g. a new time like 4pm, or Title: New Name), or send /cancel to stop.</i>"
                 ),
             )
 
@@ -2808,10 +2820,11 @@ class TelegramService:
                 await self.telegram_client.send_message(
                     chat_id=chat_id,
                     text=(
-                        "📅 <b>Create Calendar Event</b>\n\n"
+                        "▸ <b>Create Calendar Event</b>\n\n"
                         "Reply with the event title, date, and time:\n"
                         "• <code>Design Review tomorrow 3pm</code>\n"
-                        "• <code>Project Discussion | 2026-12-20 15:00</code>\n\n"
+                        "• <code>Project Discussion | 2026-12-20 15:00</code>\n"
+                        "• <code>Team Sync | 22 Dec 4pm-5pm</code>\n\n"
                         "<i>Send /cancel to abort.</i>"
                     ),
                 )
@@ -2832,13 +2845,13 @@ class TelegramService:
 
             if scope == "today":
                 w_start, w_end = day_start, day_start + timedelta(days=1)
-                heading = "📅 <b>Today's Calendar</b>"
+                heading = "▸ <b>Today's Calendar</b>"
             elif scope == "tomorrow":
                 w_start, w_end = day_start + timedelta(days=1), day_start + timedelta(days=2)
-                heading = "📅 <b>Tomorrow's Calendar</b>"
+                heading = "▸ <b>Tomorrow's Calendar</b>"
             else:
                 w_start, w_end = day_start, day_start + timedelta(days=4)
-                heading = "📅 <b>Upcoming Calendar (Next 3 Days)</b>"
+                heading = "▸ <b>Upcoming Calendar (Next 3 Days)</b>"
 
             cal_svc = self._get_calendar_service()
             events = await cal_svc.get_events_for_range(
@@ -2868,7 +2881,7 @@ class TelegramService:
                 loc = str(ev.get("location") or "").strip()
                 lines.append(f"• <b>{title}</b>\n  {escape_html(when)}")
                 if loc:
-                    lines.append(f"  📍 {escape_html(loc)}")
+                    lines.append(f"  Location: {escape_html(loc)}")
             await self.telegram_client.send_message(chat_id=chat_id, text="\n".join(lines))
         except CalendarPermissionError:
             await self.telegram_client.send_message(
@@ -2936,8 +2949,21 @@ class TelegramService:
         try:
             u_row = await self.user_repo.get_by_id(user_id)
             tz_name = (u_row.timezone if u_row else None) or "Asia/Kolkata"
-            title, start_utc, end_utc = parse_event_input(raw_text, user_timezone=tz_name)
             cal_svc = self._get_calendar_service()
+            existing_ev = await cal_svc.calendar_repo.get_event_by_id(event_id, user_id)
+            dur_mins = 60
+            if existing_ev:
+                dur_mins = max(
+                    15,
+                    int((existing_ev.end_at - existing_ev.start_at).total_seconds() // 60),
+                )
+            title, start_utc, end_utc = parse_event_input(
+                raw_text,
+                user_timezone=tz_name,
+                default_title=existing_ev.title if existing_ev else None,
+                default_start_at=existing_ev.start_at if existing_ev else None,
+                default_duration_mins=dur_mins,
+            )
             conflict_summary = await cal_svc.check_conflicts(
                 user_id, start_utc, end_utc, tz_name=tz_name
             )
@@ -2975,17 +3001,34 @@ class TelegramService:
 
         if action == "cal_approve":
             try:
+                from app.services.calendar_service import _safe_tz
+
                 created = await cal_svc.approve_and_create_event(target_id, user_id)
+                tz = _safe_tz(created.timezone)
+                s_loc = created.start_at.astimezone(tz)
+                e_loc = created.end_at.astimezone(tz)
+                when_str = (
+                    f"{s_loc.strftime('%a, %d %b %Y')} · "
+                    f"{s_loc.strftime('%I:%M %p').lstrip('0')} – "
+                    f"{e_loc.strftime('%I:%M %p').lstrip('0')} ({tz.key})"
+                )
+                loc_line = (
+                    f"\n<b>Location:</b> {escape_html(created.location)}"
+                    if created.location
+                    else ""
+                )
                 link_line = (
-                    f'\n<a href="{escape_html(created.html_link)}">Open in Google Calendar</a>'
+                    f'\n\n<a href="{escape_html(created.html_link)}">Open in Google Calendar</a>'
                     if created.html_link
                     else ""
                 )
                 await self.telegram_client.send_message(
                     chat_id=chat_id,
                     text=(
-                        f"✓ <b>Added to Google Calendar:</b> "
-                        f"{escape_html(created.title)}{link_line}"
+                        f"✓ <b>Added to Google Calendar</b>\n\n"
+                        f"<b>Title:</b> {escape_html(created.title)}\n"
+                        f"<b>When:</b> {escape_html(when_str)}"
+                        f"{loc_line}{link_line}"
                     ),
                 )
             except CalendarPermissionError:
@@ -3013,8 +3056,11 @@ class TelegramService:
                 chat_id=chat_id,
                 text=(
                     "✎ <b>Edit Event Details</b>\n\n"
-                    "Reply with updated title, date, and time:\n"
-                    "<code>Sync with Alex | 2026-12-20 16:00</code>"
+                    "Reply with what you want to change (unchanged fields are kept):\n"
+                    "• <code>4pm</code> or <code>4pm-5:30pm</code>\n"
+                    "• <code>tomorrow 11am</code> or <code>22 Dec 3pm</code>\n"
+                    "• <code>Sync with Alex | 2026-12-20 16:00</code>\n\n"
+                    "<i>Send /cancel to abort.</i>"
                 ),
             )
             return

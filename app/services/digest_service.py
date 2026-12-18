@@ -353,7 +353,7 @@ class DigestService:
                 logger.debug("digest_calendar_schedule_skipped", error=str(exc))
 
         # Include Decision & Commitment Radar on Evening Update (9 PM)
-        if local_hour >= 18 and not force:
+        if int(local_now.hour) >= 18 and not force:
             try:
                 radar = await FollowupService().get_radar_summary(
                     user_id=user.id, email_repo=self.email_repo, limit=3
@@ -385,12 +385,19 @@ class DigestService:
             except Exception as exc:
                 logger.debug("digest_radar_skipped", error=str(exc))
 
-        # Strip HTML tags from report_title for plain-text card title
-        plain_title = report_title.replace("<b>", "").replace("</b>", "").strip()
+        # Strip HTML tags and leading diamond so render_card does not double-prefix ◈
+        plain_title = report_title.replace("<b>", "").replace("</b>", "").lstrip("◈ ").strip()
+        date_str = local_now.strftime("%a, %d %b %Y")
+        tz_label = local_now.tzname() or user_tz
+        if force:
+            cur_time = local_now.strftime("%I:%M %p").lstrip("0")
+            header_meta = f"{date_str} · {cur_time} {tz_label}"
+        else:
+            header_meta = date_str
         summary_hint = (
-            f"For {user.name or 'there'}. Use /pending to review drafts."
+            f"{header_meta} — For {user.name or 'there'}. Use /pending to review drafts."
             if total_pending > 0
-            else f"For {user.name or 'there'}."
+            else f"{header_meta} — For {user.name or 'there'}."
         )
         digest_card = build_summary_card(
             title=clip_text(plain_title, 60),
