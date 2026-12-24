@@ -195,7 +195,7 @@ def test_narrow_gmail_scopes_and_docs_consistency() -> None:
     assert defaults.GROQ_DRAFT_MODEL in env_example
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "23 tables enforce RLS" in readme
+    assert "27 tables enforce RLS" in readme
     assert "CRON_SECRET" in readme
 
 

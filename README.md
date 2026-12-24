@@ -25,7 +25,7 @@ Syncs your Gmail inbox, drafts contextual replies in your voice, delivers execut
 
 > **Try it live on Telegram:** Open **[https://t.me/valtryemailbot](https://t.me/valtryemailbot)** (`@valtryemailbot`) and send `/start` to connect your Gmail and Google Calendar account.
 
-> **Core Safety Invariant:** Email Agent **never auto-sends AI-generated reply drafts**. Every AI draft requires explicit human approval (`Approve & Send`) in Telegram or via the API before dispatching through the Gmail API. Only explicitly user-initiated `/schedule` emails and one-click `/unsubscribe` requests send automatically when triggered, and every send is recorded in a PII-free `audit_log`.
+> **Core Safety Invariant:** Email Agent **NEVER auto-sends AI-generated reply drafts**. Every AI draft requires explicit human approval (`Approve & Send`) in Telegram or via the API before dispatching through the Gmail API. Only explicitly user-initiated `/schedule` emails and one-click `/unsubscribe` requests send automatically when triggered, and every send is recorded in a PII-free `audit_log`.
 
 ---
 
@@ -271,7 +271,7 @@ Email Agent uses Groq's inference engine with automatic fallback routing and con
    - Telegram webhook verifies `X-Telegram-Bot-Api-Secret-Token` in constant time (`hmac.compare_digest`, `401` on invalid/missing) and rejects all non-private chats.
 
 3. **Tenant Isolation & Supabase RLS**
-   - All **27** Postgres tables enforce RLS (default deny for `anon`/`authenticated`).
+   - All 27 tables enforce RLS (default deny for `anon`/`authenticated`).
    - Repositories filter by `user_id` inside SQL/PostgREST queries with post-fetch ownership checks as defense in depth.
 
 4. **GDPR Rights & Automated Retention**

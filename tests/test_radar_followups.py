@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -49,6 +50,7 @@ async def test_radar_excludes_already_replied_emails_and_includes_followups(monk
 
     draft_repo.get_by_email_id = AsyncMock(side_effect=_get_draft)
 
+    future_dt = datetime.now(UTC) + timedelta(days=3)
     commitments_q = MagicMock()
     commitments_q.select.return_value = commitments_q
     commitments_q.eq.return_value = commitments_q
@@ -61,7 +63,7 @@ async def test_radar_excludes_already_replied_emails_and_includes_followups(monk
                     "email_id": str(replied_id),
                     "promise": vault.encrypt_field("Promise: send report"),
                     "promised_to": vault.encrypt_field("Alice"),
-                    "due_date": "2026-12-20",
+                    "due_date": future_dt.date().isoformat(),
                 }
             ]
         )
@@ -80,7 +82,7 @@ async def test_radar_excludes_already_replied_emails_and_includes_followups(monk
                     "email_id": str(replied_id),
                     "recipient": vault.encrypt_field("alice@example.com"),
                     "subject": vault.encrypt_field("Re: Done"),
-                    "due_at": "2026-12-20T00:00:00+00:00",
+                    "due_at": future_dt.isoformat(),
                 }
             ]
         )
