@@ -7,6 +7,7 @@ import inspect
 import re
 import secrets
 import time
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -14,7 +15,7 @@ from uuid import UUID
 import structlog
 
 from app.core.config import Settings, get_settings
-from app.core.errors import ConflictError, UnauthorizedError
+from app.core.errors import ConflictError, UnauthorizedError, ValidationError
 from app.db.repos.draft_repo import DraftRepo
 from app.db.repos.email_repo import EmailRepo
 from app.db.repos.telegram_repo import TelegramRepo
@@ -162,25 +163,74 @@ class TelegramService:
     # Webhook Dispatcher & Deduplication
     # -------------------------------------------------------------------------
     async def is_update_duplicate(self, update_id: int) -> bool:
-        """Check and record update_id in Redis with 24-hour TTL. Returns True if duplicate."""
+        """Fast-path check in Redis for already-completed or currently-locked update_id."""
         redis = get_redis()
-        if redis:
-            dedup_key = f"tg:update:{update_id}"
-            is_new = await redis.set(dedup_key, "1", ex=86400, nx=True)
-            if not is_new:
+        if not redis:
+            return False
+        try:
+            done = await redis.get(f"tg:update:done:{update_id}")
+            if done in ("1", b"1"):
                 logger.debug("telegram_duplicate_update_skipped", update_id=update_id)
                 return True
+            locked = await redis.set(f"tg:update:lock:{update_id}", "1", ex=120, nx=True)
+            if not locked:
+                logger.debug("telegram_concurrent_update_skipped", update_id=update_id)
+                return True
+        except Exception as exc:
+            logger.warning("telegram_dedup_redis_unavailable", update_id=update_id, error=str(exc))
         return False
 
-    async def process_webhook_update(self, update: dict[str, Any]) -> None:
-        """Deduplicate updates by update_id and route to message or callback handler."""
+    @staticmethod
+    def _is_permanent_update_error(exc: Exception) -> bool:
+        """Distinguish permanent payload/validation errors from transient infra failures."""
+        from pydantic import ValidationError as PydanticValidationError
+
+        if isinstance(
+            exc, (ValidationError, PydanticValidationError, ValueError, KeyError, TypeError)
+        ):
+            return True
+        if type(exc).__name__ == "HTTPStatusError":
+            code = getattr(getattr(exc, "response", None), "status_code", None)
+            if isinstance(code, int):
+                return 400 <= code < 500 and code != 429
+        return False
+
+    async def process_webhook_update(
+        self, update: dict[str, Any], *, raise_on_transient: bool = False
+    ) -> None:
+        """Deduplicate updates by update_id, track state, and route to handler."""
         update_id = update.get("update_id")
         if not update_id:
             return
 
+        if await self.is_update_duplicate(update_id):
+            return
+
+        redis = get_redis()
+        lock_key = f"tg:update:lock:{update_id}"
+        done_key = f"tg:update:done:{update_id}"
+        db_claimed = False
+
         try:
-            if await self.is_update_duplicate(update_id):
-                return
+            if inspect.iscoroutinefunction(getattr(self.telegram_repo, "claim_update", None)):
+                try:
+                    claim_res = await self.telegram_repo.claim_update(update_id)
+                    if claim_res in ("already_completed", "in_progress"):
+                        logger.debug(
+                            "telegram_db_update_skipped",
+                            update_id=update_id,
+                            reason=claim_res,
+                        )
+                        return
+                    db_claimed = True
+                except Exception as db_exc:
+                    logger.warning(
+                        "telegram_claim_update_failed",
+                        update_id=update_id,
+                        error=str(db_exc),
+                    )
+                    if redis is None and raise_on_transient:
+                        raise
 
             # Enforce private-chat-only authorization on all updates (messages & callbacks)
             chat: dict[str, Any] | None = None
@@ -195,6 +245,11 @@ class TelegramService:
                     update_id=update_id,
                     chat_type=chat.get("type") if isinstance(chat, dict) else None,
                 )
+                if db_claimed and inspect.iscoroutinefunction(
+                    getattr(self.telegram_repo, "mark_update_completed", None)
+                ):
+                    with suppress(Exception):
+                        await self.telegram_repo.mark_update_completed(update_id)
                 return
 
             # Route update
@@ -202,12 +257,53 @@ class TelegramService:
                 await self._handle_callback_query(update["callback_query"])
             elif "message" in update:
                 await self._handle_message(update["message"])
+
+            if db_claimed and inspect.iscoroutinefunction(
+                getattr(self.telegram_repo, "mark_update_completed", None)
+            ):
+                with suppress(Exception):
+                    await self.telegram_repo.mark_update_completed(update_id)
+            if redis:
+                with suppress(Exception):
+                    await redis.set(done_key, "1", ex=86400)
+                    await redis.delete(lock_key)
         except Exception as exc:
+            if redis:
+                with suppress(Exception):
+                    await redis.delete(lock_key)
+            is_permanent = self._is_permanent_update_error(exc)
+            if db_claimed and inspect.iscoroutinefunction(
+                getattr(self.telegram_repo, "mark_update_failed", None)
+            ):
+                with suppress(Exception):
+                    await self.telegram_repo.mark_update_failed(
+                        update_id, str(exc), permanent=is_permanent
+                    )
+            if is_permanent:
+                logger.error(
+                    "telegram_webhook_permanent_failure",
+                    update_id=update_id,
+                    error=str(exc),
+                )
+                if inspect.iscoroutinefunction(
+                    getattr(self.telegram_repo, "record_dead_letter", None)
+                ):
+                    with suppress(Exception):
+                        await self.telegram_repo.record_dead_letter(
+                            update_id=update_id,
+                            payload=update,
+                            error_type=type(exc).__name__,
+                            error_detail=str(exc),
+                        )
+                return
+
             logger.exception(
                 "telegram_webhook_update_failed",
                 update_id=update_id,
                 error=str(exc),
             )
+            if raise_on_transient:
+                raise
 
     # -------------------------------------------------------------------------
     # Structured Card Helpers & Paginated List Builder
@@ -560,6 +656,41 @@ class TelegramService:
                 )
             return
 
+        # Undo Send callback: undo_send:<pending_send_id>
+        if token.startswith("undo_send:"):
+            pending_send_id = token.split(":", 1)[1].strip()
+            link = await self.telegram_repo.get_link_by_chat_id(chat_id)
+            if not link:
+                if callback_id:
+                    await self.telegram_client.answer_callback_query(
+                        callback_id, "Account not linked."
+                    )
+                return
+            if callback_id:
+                await self.telegram_client.answer_callback_query(callback_id)
+            try:
+                cancelled, _ = await self.approval_service.cancel_pending_send(
+                    pending_send_id=pending_send_id,
+                    user_id=link.user_id,
+                )
+                result_text = (
+                    "Sending cancelled. Your email is still saved in Drafts."
+                    if cancelled
+                    else "Too late to undo — this email is already being sent or has been sent."
+                )
+            except Exception:
+                result_text = "Could not cancel pending send. Use /pending to check Drafts."
+            if message_id:
+                await self.telegram_client.edit_message_text(
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    text=result_text,
+                    reply_markup=None,
+                )
+            else:
+                await self.telegram_client.send_message(chat_id=chat_id, text=result_text)
+            return
+
         # Pagination callback: page:<list_kind>:<page>
         if token.startswith("page:"):
             parts = token.split(":", 2)
@@ -634,14 +765,87 @@ class TelegramService:
             if callback_id:
                 await self.telegram_client.answer_callback_query(callback_id)
             if action == "approve":
-                await self.approval_service.approve_and_send(draft_id, user_id)
-                if message_id:
-                    await self.telegram_client.edit_message_text(
-                        chat_id=chat_id,
-                        message_id=message_id,
-                        text="✓ <b>Draft Approved and Sent via Gmail!</b>",
-                        reply_markup=None,
+                delay = getattr(self.settings, "EMAIL_UNDO_SEND_DELAY_SECONDS", 10)
+                can_schedule_undo = (
+                    delay > 0
+                    and getattr(self.approval_service, "delivery_repo", None) is not None
+                    and inspect.iscoroutinefunction(
+                        getattr(self.approval_service, "schedule_undoable_send", None)
                     )
+                )
+                if can_schedule_undo:
+                    pending = await self.approval_service.schedule_undoable_send(
+                        draft_id,
+                        user_id,
+                        telegram_chat_id=chat_id,
+                        telegram_message_id=message_id,
+                    )
+                    from app.queue.redis import get_arq_pool
+
+                    arq_pool = get_arq_pool()
+                    enqueued = False
+                    if arq_pool is not None:
+                        try:
+                            await arq_pool.enqueue_job(
+                                "execute_pending_send_job",
+                                str(pending.id),
+                                str(user_id),
+                                _job_id=f"pending_send_{pending.id}",
+                                _defer_by=timedelta(seconds=delay),
+                            )
+                            enqueued = True
+                        except Exception as exc:
+                            logger.warning("undo_send_arq_enqueue_failed", error=str(exc))
+
+                    if not enqueued:
+                        import asyncio
+
+                        async def _local_delayed_send(pid: Any, uid: Any, wait_s: int) -> None:
+                            await asyncio.sleep(wait_s)
+                            try:
+                                res = await self.approval_service.execute_pending_send(pid, uid)
+                                if res is not None and message_id:
+                                    await self.telegram_client.edit_message_text(
+                                        chat_id=chat_id,
+                                        message_id=message_id,
+                                        text="Draft Approved and Sent via Gmail.",
+                                        reply_markup=None,
+                                    )
+                            except Exception as exc:
+                                logger.warning("local_delayed_send_failed", error=str(exc))
+
+                        asyncio.create_task(_local_delayed_send(pending.id, user_id, delay))
+
+                    undo_markup = {
+                        "inline_keyboard": [
+                            [{"text": "Undo", "callback_data": f"undo_send:{pending.id}"}]
+                        ]
+                    }
+                    sched_text = f"Email scheduled to send in {delay} seconds."
+                    if message_id:
+                        edited = await self.telegram_client.edit_message_text(
+                            chat_id=chat_id,
+                            message_id=message_id,
+                            text=sched_text,
+                            reply_markup=undo_markup,
+                        )
+                        if not edited:
+                            await self.telegram_client.send_message(
+                                chat_id=chat_id, text=sched_text, reply_markup=undo_markup
+                            )
+                    else:
+                        await self.telegram_client.send_message(
+                            chat_id=chat_id, text=sched_text, reply_markup=undo_markup
+                        )
+                else:
+                    await self.approval_service.approve_and_send(draft_id, user_id)
+                    if message_id:
+                        await self.telegram_client.edit_message_text(
+                            chat_id=chat_id,
+                            message_id=message_id,
+                            text="Draft Approved and Sent via Gmail.",
+                            reply_markup=None,
+                        )
 
             elif action == "reject":
                 await self.approval_service.reject_draft(draft_id, user_id)
@@ -1651,18 +1855,45 @@ class TelegramService:
             )
             if not drafts:
                 await self.telegram_client.send_message(
-                    chat_id=chat_id, text="✓ No pending drafts waiting for approval!"
+                    chat_id=chat_id, text="No pending drafts waiting for approval."
                 )
                 return
 
+            sent_count = 0
+            suppressed_count = 0
             for d in drafts:
-                versions = await self.draft_repo.get_versions(d.id)
-                email = await self.email_repo.get_by_id(d.email_id, user_id)
-                if email and versions:
-                    await self.notification_service.notify_new_draft(
-                        draft=d,
-                        version=versions[-1],
-                        email=email,
+                try:
+                    versions = await self.draft_repo.get_versions(d.id)
+                    email = await self.email_repo.get_by_id(d.email_id, user_id)
+                    if email and versions:
+                        res = await self.notification_service.notify_new_draft(
+                            draft=d,
+                            version=versions[-1],
+                            email=email,
+                        )
+                        if isinstance(res, dict) and res.get("status") == "suppressed":
+                            suppressed_count += 1
+                        elif isinstance(res, dict) and res.get("status") == "sent":
+                            sent_count += 1
+                except Exception as exc:
+                    logger.warning(
+                        "pending_draft_notification_failed",
+                        draft_id=str(d.id),
+                        error=str(exc),
+                    )
+            if sent_count == 0:
+                if suppressed_count > 0:
+                    await self.telegram_client.send_message(
+                        chat_id=chat_id,
+                        text=(
+                            f"You have {len(drafts)} pending draft(s), but notifications are "
+                            "currently paused (quiet hours or snooze active)."
+                        ),
+                    )
+                else:
+                    await self.telegram_client.send_message(
+                        chat_id=chat_id,
+                        text="No pending drafts could be displayed right now.",
                     )
 
         elif cmd == "/urgent":

@@ -254,10 +254,9 @@ class NotificationService:
         ]
         url_row: list[CardButton] = []
         meeting_info = SmartActionsService().extract_meeting_details(email)
-        if meeting_info and meeting_info.get("calendar_url"):
-            url_row.append(
-                make_button("◷ Calendar", url=meeting_info["calendar_url"], style="primary")
-            )
+        cal_url = (meeting_info or {}).get("calendar_url")
+        if isinstance(cal_url, str) and cal_url and len(cal_url) <= 512:
+            url_row.append(make_button("◷ Calendar", url=cal_url, style="primary"))
         if url_row:
             button_rows.append(url_row[:2])
 

@@ -1,7 +1,7 @@
 """Application settings and configuration management via pydantic-settings."""
 
 from functools import lru_cache
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -79,6 +79,23 @@ class Settings(BaseSettings):
     )
     GROQ_MAX_RETRIES: int = 2
     GROQ_TIMEOUT_SECONDS: float = 30.0
+    EMAIL_UNDO_SEND_DELAY_SECONDS: int = Field(
+        default=10,
+        description="Configurable delay in seconds before actually sending an approved email",
+    )
+
+    @field_validator("EMAIL_UNDO_SEND_DELAY_SECONDS", mode="before")
+    @classmethod
+    def _validate_undo_delay(cls, v: Any) -> int:
+        try:
+            val = int(v)
+        except (TypeError, ValueError):
+            return 10
+        if val < 0:
+            return 0
+        if val > 300:
+            return 300
+        return val
 
     # Google OAuth 2.0 & Gmail
     GOOGLE_CLIENT_ID: str = Field(

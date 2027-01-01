@@ -39,14 +39,28 @@ class SmartActionsService:
         fmt = "%Y%m%dT%H%M%SZ"
         dates_param = f"{start_time.strftime(fmt)}/{end_time.strftime(fmt)}"
 
-        params = {
-            "action": "TEMPLATE",
-            "text": title,
-            "dates": dates_param,
-            "details": details,
-            "location": location,
-        }
-        return f"https://calendar.google.com/calendar/render?{urllib.parse.urlencode(params)}"
+        safe_title = title.strip()[:100]
+        safe_location = location.strip()[:100]
+        safe_details = details.strip()[:180]
+
+        def _build(det: str) -> str:
+            params = {
+                "action": "TEMPLATE",
+                "text": safe_title,
+                "dates": dates_param,
+                "details": det,
+                "location": safe_location,
+            }
+            return f"https://calendar.google.com/calendar/render?{urllib.parse.urlencode(params)}"
+
+        url = _build(safe_details)
+        if len(url) > 500:
+            url = _build("")
+        if len(url) > 500:
+            url = "https://calendar.google.com/calendar/render?" + urllib.parse.urlencode(
+                {"action": "TEMPLATE", "text": safe_title[:40], "dates": dates_param}
+            )
+        return url
 
     def extract_meeting_details(self, email: EmailRow) -> dict[str, Any] | None:
         """Detect meeting requests in email body and format calendar event data."""

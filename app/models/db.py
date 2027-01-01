@@ -55,6 +55,7 @@ class DeliveryStatus(StrEnum):
     FAILED = "failed"
     UNKNOWN = "unknown"
     RECONCILIATION_REQUIRED = "reconciliation_required"
+    CANCELLED = "cancelled"
 
 
 class DraftVersionSource(StrEnum):
@@ -419,6 +420,32 @@ class DeliveryAttemptRow(BaseModel):
     error_detail: str | None = None
     duration_ms: int | None = None
     created_at: datetime
+
+
+class PendingSendStatus(StrEnum):
+    PENDING = "pending"
+    SENDING = "sending"
+    SENT = "sent"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+    RECONCILIATION_REQUIRED = "reconciliation_required"
+
+
+class PendingSendRow(BaseModel):
+    model_config = ConfigDict(from_attributes=True, extra="ignore")
+    id: UUID
+    user_id: UUID
+    draft_id: UUID
+    delivery_operation_id: UUID | None = None
+    status: PendingSendStatus = PendingSendStatus.PENDING
+    scheduled_send_at: datetime
+    telegram_chat_id: int | None = None
+    telegram_message_id: int | None = None
+    last_error: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    cancelled_at: datetime | None = None
+    sent_at: datetime | None = None
 
 
 class CalendarEventStatus(StrEnum):

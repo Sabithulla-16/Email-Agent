@@ -412,15 +412,15 @@ async def scheduler_cron_job(ctx: dict[str, Any]) -> dict[str, Any]:
                     now=now,
                     digest_slots=DEFAULT_DIGEST_SLOTS,
                 )
-                slot_claimed = await user_repo.claim_user_digest_slot(
-                    user.id,
-                    due_before=now,
-                    next_digest_at=next_digest,
-                )
-                if slot_claimed:
-                    claimed_count += 1
-                    digest_job_id = f"digest_{user.id}_{now.strftime('%Y%m%d%H%M')}"
-                    if redis:
+                if redis:
+                    slot_claimed = await user_repo.claim_user_digest_slot(
+                        user.id,
+                        due_before=now,
+                        next_digest_at=next_digest,
+                    )
+                    if slot_claimed:
+                        claimed_count += 1
+                        digest_job_id = f"digest_{user.id}_{now.strftime('%Y%m%d%H%M')}"
                         try:
                             await redis.enqueue_job(
                                 "run_user_digest",
@@ -525,12 +525,22 @@ async def process_telegram_webhook_job(
     if tg_svc is None:
         return {"status": "missing_telegram_service"}
     try:
-        await tg_svc.process_webhook_update(update_payload)
+        await tg_svc.process_webhook_update(update_payload, raise_on_transient=True)
         return {"status": "ok"}
     except Exception as exc:
         logger.error("telegram_webhook_job_failed", error=str(exc))
         if int(ctx.get("job_try", 1)) >= WorkerSettings.max_tries:
             # Dead-letter notification on final failure
+            update_id = update_payload.get("update_id")
+            if update_id and hasattr(tg_svc.telegram_repo, "record_dead_letter"):
+                with suppress(Exception):
+                    await tg_svc.telegram_repo.record_dead_letter(
+                        update_id=int(update_id),
+                        payload=update_payload,
+                        error_type=type(exc).__name__,
+                        error_detail=str(exc),
+                        attempt_count=int(ctx.get("job_try", 1)),
+                    )
             msg = update_payload.get("message") or (update_payload.get("callback_query") or {}).get(
                 "message"
             )
@@ -539,7 +549,7 @@ async def process_telegram_webhook_job(
                 with suppress(Exception):
                     await tg_svc.telegram_client.send_message(
                         chat_id=chat_id,
-                        text="⚠ Failed to process your request after retries. Please try again.",
+                        text="Failed to process your request after retries. Please try again.",
                     )
             return {"status": "dead_lettered", "error": str(exc)}
         raise Retry(defer=_retry_delay_seconds(ctx)) from exc
@@ -649,6 +659,111 @@ async def calendar_reminders_cron_job(ctx: dict[str, Any]) -> dict[str, int]:
     return {"expired": expired_count, "sent": sent_count}
 
 
+async def execute_pending_send_job(
+    ctx: dict[str, Any],
+    pending_send_id: str,
+    user_id: str,
+) -> dict[str, Any]:
+    """Execute a scheduled Undo Send operation after its delay expires."""
+    structlog.contextvars.bind_contextvars(
+        job_id=ctx.get("job_id", "pending_send"), user_id=user_id
+    )
+    approval_svc: ApprovalService | None = ctx.get("approval_service")
+    tg_svc = ctx.get("telegram_service")
+    if approval_svc is None or approval_svc.delivery_repo is None:
+        return {"status": "missing_approval_service"}
+
+    pending_row = await approval_svc.delivery_repo.get_pending_send(pending_send_id, user_id)
+    if pending_row is None:
+        return {"status": "not_found"}
+
+    try:
+        sent_draft = await approval_svc.execute_pending_send(pending_send_id, user_id)
+        if sent_draft is None:
+            return {"status": "skipped_not_pending"}
+        if tg_svc is not None and pending_row.telegram_chat_id and pending_row.telegram_message_id:
+            with suppress(Exception):
+                await tg_svc.telegram_client.edit_message_text(
+                    chat_id=pending_row.telegram_chat_id,
+                    message_id=pending_row.telegram_message_id,
+                    text="Draft Approved and Sent via Gmail.",
+                    reply_markup=None,
+                )
+        return {"status": "sent", "draft_id": str(sent_draft.id)}
+    except Exception as exc:
+        logger.error(
+            "execute_pending_send_job_failed",
+            pending_send_id=pending_send_id,
+            error=str(exc),
+        )
+        if tg_svc is not None and pending_row.telegram_chat_id and pending_row.telegram_message_id:
+            with suppress(Exception):
+                await tg_svc.telegram_client.edit_message_text(
+                    chat_id=pending_row.telegram_chat_id,
+                    message_id=pending_row.telegram_message_id,
+                    text="Could not confirm email delivery. Use /pending to check status.",
+                    reply_markup=None,
+                )
+        return {"status": "error", "error": str(exc)}
+
+
+async def reconcile_deliveries_cron_job(ctx: dict[str, Any]) -> dict[str, int]:
+    """Recover due pending_sends and reconcile ambiguous Gmail delivery operations."""
+    structlog.contextvars.bind_contextvars(job_id=ctx.get("job_id", "reconcile_deliveries"))
+    approval_svc: ApprovalService | None = ctx.get("approval_service")
+    tg_svc = ctx.get("telegram_service")
+    if approval_svc is None or approval_svc.delivery_repo is None:
+        return {"pending_sends_dispatched": 0, "reconciled": 0}
+
+    dispatched = 0
+    reconciled = 0
+
+    # 1. Recover any due pending_sends that survived a restart or Redis outage
+    with suppress(Exception):
+        due_sends = await approval_svc.delivery_repo.list_due_pending_sends(limit=20)
+        for item in due_sends:
+            try:
+                res = await approval_svc.execute_pending_send(item.id, item.user_id)
+                if res is not None:
+                    dispatched += 1
+                    if tg_svc is not None and item.telegram_chat_id and item.telegram_message_id:
+                        with suppress(Exception):
+                            await tg_svc.telegram_client.edit_message_text(
+                                chat_id=item.telegram_chat_id,
+                                message_id=item.telegram_message_id,
+                                text="Draft Approved and Sent via Gmail.",
+                                reply_markup=None,
+                            )
+            except Exception as exc:
+                logger.warning(
+                    "pending_send_recovery_failed",
+                    pending_send_id=str(item.id),
+                    error=str(exc),
+                )
+
+    # 2. Reconcile stale/ambiguous delivery_operations (without ever auto-resending)
+    with suppress(Exception):
+        stale_ops = await approval_svc.delivery_repo.list_stale_or_ambiguous(limit=20)
+        for op in stale_ops:
+            if op.draft_id is None:
+                continue
+            try:
+                await approval_svc.reconcile_delivery(
+                    op.draft_id,
+                    op.user_id,
+                    allow_mark_failed=(op.attempt_count >= 4),
+                )
+                reconciled += 1
+            except Exception as exc:
+                logger.warning(
+                    "background_reconcile_failed",
+                    operation_id=op.operation_id,
+                    error=str(exc),
+                )
+
+    return {"pending_sends_dispatched": dispatched, "reconciled": reconciled}
+
+
 async def retention_cron_job(ctx: dict[str, Any]) -> dict[str, int]:
     """Daily retention cleanup cron job with bounded retry on failure."""
     structlog.contextvars.bind_contextvars(job_id=ctx.get("job_id", "retention"))
@@ -671,10 +786,13 @@ class WorkerSettings:
         retention_cron_job,
         process_telegram_webhook_job,
         calendar_reminders_cron_job,
+        execute_pending_send_job,
+        reconcile_deliveries_cron_job,
     ]
     cron_jobs = [
         cron(scheduler_cron_job, minute=set(range(0, 60, 5))),
         cron(calendar_reminders_cron_job, minute=set(range(0, 60, 2))),
+        cron(reconcile_deliveries_cron_job, minute=set(range(0, 60, 1))),
         cron(retention_cron_job, hour={3}, minute={0}),
     ]
     redis_settings = RedisSettings.from_dsn(get_settings().REDIS_URL)

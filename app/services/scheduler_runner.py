@@ -12,6 +12,7 @@ import structlog
 from app.core.config import get_settings
 from app.core.errors import ConflictError
 from app.db.client import get_supabase
+from app.db.repos.delivery_repo import DeliveryRepo
 from app.db.repos.draft_repo import DraftRepo
 from app.db.repos.email_repo import EmailRepo
 from app.db.repos.telegram_repo import TelegramRepo
@@ -62,6 +63,7 @@ async def run_direct_sync_cycle(target_user_id: str | None = None) -> dict[str, 
         user_repo=user_repo,
         auth_service=auth_svc,
         settings=settings,
+        delivery_repo=DeliveryRepo(client),
     )
     notif_svc = NotificationService(
         user_repo=user_repo,
@@ -184,6 +186,22 @@ async def run_direct_sync_cycle(target_user_id: str | None = None) -> dict[str, 
         await sched_svc.dispatch_due_scheduled_emails()
     except Exception as exc:
         logger.error("direct_scheduled_emails_dispatch_failed", error=str(exc))
+
+    # Dispatch any due Undo Send pending_sends (durable recovery without Redis/ARQ)
+    try:
+        if approval_svc.delivery_repo is not None:
+            due_sends = await approval_svc.delivery_repo.list_due_pending_sends(limit=20)
+            for item in due_sends:
+                try:
+                    await approval_svc.execute_pending_send(item.id, item.user_id)
+                except Exception as item_exc:
+                    logger.warning(
+                        "direct_pending_send_failed",
+                        pending_send_id=str(item.id),
+                        error=str(item_exc),
+                    )
+    except Exception as exc:
+        logger.error("direct_pending_sends_dispatch_failed", error=str(exc))
 
     # Record scheduler heartbeat in Redis with TTL for /readyz monitoring
     try:

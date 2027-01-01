@@ -1,6 +1,8 @@
 """Draft approval, revision, editing, and sending API endpoints."""
 
-from typing import Annotated
+import math
+from datetime import timedelta
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
@@ -9,6 +11,7 @@ from pydantic import BaseModel, Field
 from app.api.deps import (
     get_auth_service,
     get_current_user,
+    get_delivery_repo,
     get_draft_repo,
     get_email_repo,
     get_user_repo,
@@ -25,8 +28,10 @@ from app.models.db import (
     DraftRow,
     DraftStatus,
     DraftVersionRow,
+    PendingSendRow,
     UserRow,
 )
+from app.queue.redis import get_arq_pool
 from app.services.approval_service import ApprovalService, resolve_reply_recipient
 from app.services.auth_service import AuthService
 
@@ -158,6 +163,77 @@ async def approve_draft(
         draft_id=draft_id,
         user_id=current_user.id,
     )
+
+
+@router.post(
+    "/{draft_id}/schedule-send",
+    response_model=PendingSendRow,
+    dependencies=[Depends(verify_csrf)],
+)
+async def schedule_draft_send(
+    draft_id: UUID,
+    current_user: Annotated[UserRow, Depends(get_current_user)],
+    approval_service: Annotated[ApprovalService, Depends(get_approval_service)],
+) -> PendingSendRow:
+    """Approve a draft and schedule it for delayed delivery with an Undo window."""
+    pending = await approval_service.schedule_undoable_send(
+        draft_id=draft_id,
+        user_id=current_user.id,
+    )
+    delay = max(0, math.ceil((pending.scheduled_send_at - pending.created_at).total_seconds()))
+    arq_pool = get_arq_pool()
+    if arq_pool is not None:
+        await arq_pool.enqueue_job(
+            "execute_pending_send_job",
+            str(pending.id),
+            str(current_user.id),
+            _job_id=f"pending_send_{pending.id}",
+            _defer_by=timedelta(seconds=delay),
+        )
+    return pending
+
+
+@router.get(
+    "/pending-sends/{pending_send_id}",
+    response_model=PendingSendRow,
+)
+async def get_pending_send_status(
+    pending_send_id: UUID,
+    current_user: Annotated[UserRow, Depends(get_current_user)],
+    delivery_repo: Annotated[DeliveryRepo, Depends(get_delivery_repo)],
+) -> PendingSendRow:
+    """Fetch backend-enforced pending send status and scheduled_send_at timestamp."""
+    row = await delivery_repo.get_pending_send(pending_send_id, current_user.id)
+    if row is None:
+        raise NotFoundError(f"Pending send {pending_send_id} not found")
+    return row
+
+
+@router.post(
+    "/pending-sends/{pending_send_id}/undo",
+    dependencies=[Depends(verify_csrf)],
+)
+async def undo_pending_send(
+    pending_send_id: UUID,
+    current_user: Annotated[UserRow, Depends(get_current_user)],
+    approval_service: Annotated[ApprovalService, Depends(get_approval_service)],
+) -> dict[str, Any]:
+    """Atomically cancel a pending send during the Undo window."""
+    cancelled, row = await approval_service.cancel_pending_send(
+        pending_send_id=pending_send_id,
+        user_id=current_user.id,
+    )
+    if cancelled:
+        return {
+            "cancelled": True,
+            "status": row.status.value if row else "cancelled",
+            "message": "Sending cancelled. Your email is still saved in Drafts.",
+        }
+    return {
+        "cancelled": False,
+        "status": row.status.value if row else "unknown",
+        "message": "Too late to undo. This email is already being sent or has been sent.",
+    }
 
 
 @router.post(

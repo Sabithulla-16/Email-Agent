@@ -239,3 +239,104 @@ class TelegramRepo(BaseRepo):
 
         await self._execute_with_retry(_query_delete)
         return PendingInteractionRow.model_validate(data[0])
+
+    # -------------------------------------------------------------------------
+    # Webhook Update State & Dead-Letter Tracking
+    # -------------------------------------------------------------------------
+    async def claim_update(self, update_id: int, lease_seconds: int = 120) -> str:
+        """Atomically claim a Telegram update_id for processing.
+
+        Returns 'acquired', 'already_completed', or 'in_progress'.
+        """
+
+        async def _rpc() -> Any:
+            res = await self.client.rpc(
+                "claim_telegram_update",
+                {"p_update_id": update_id, "p_lease_seconds": lease_seconds},
+            ).execute()
+            return res.data
+
+        data = await self._execute_with_retry(_rpc)
+        if isinstance(data, str) and data in ("acquired", "already_completed", "in_progress"):
+            return data
+        return "acquired"
+
+    async def mark_update_completed(self, update_id: int) -> None:
+        """Mark a Telegram update_id as successfully completed."""
+        now_iso = datetime.now(UTC).isoformat()
+
+        async def _query() -> None:
+            await (
+                self.client.table("telegram_updates")
+                .update(
+                    {
+                        "status": "completed",
+                        "completed_at": now_iso,
+                        "locked_until": None,
+                        "updated_at": now_iso,
+                    }
+                )
+                .eq("update_id", update_id)
+                .execute()
+            )
+
+        await self._execute_with_retry(_query)
+
+    async def mark_update_failed(
+        self, update_id: int, error: str, *, permanent: bool = False
+    ) -> None:
+        """Mark a Telegram update_id as failed (releasing its processing lease)."""
+        now_iso = datetime.now(UTC).isoformat()
+        err_msg = f"[permanent] {error}" if permanent else error
+
+        async def _query() -> None:
+            await (
+                self.client.table("telegram_updates")
+                .update(
+                    {
+                        "status": "failed",
+                        "last_error": err_msg[:500],
+                        "locked_until": None,
+                        "updated_at": now_iso,
+                    }
+                )
+                .eq("update_id", update_id)
+                .execute()
+            )
+
+        await self._execute_with_retry(_query)
+
+    async def record_dead_letter(
+        self,
+        update_id: int,
+        payload: dict[str, Any],
+        error_type: str,
+        error_detail: str,
+        attempt_count: int = 1,
+    ) -> None:
+        """Persist a permanently failed or retry-exhausted Telegram update (redacting secrets)."""
+        import copy
+        import re
+
+        safe_payload = copy.deepcopy(payload)
+        msg = safe_payload.get("message")
+        if isinstance(msg, dict) and isinstance(msg.get("text"), str):
+            text_val = msg["text"]
+            if text_val.strip().lower().startswith("/setkey"):
+                msg["text"] = "/setkey [REDACTED]"
+            else:
+                msg["text"] = re.sub(r"gsk_[A-Za-z0-9_-]+", "[REDACTED]", text_val)
+
+        safe_error = re.sub(r"gsk_[A-Za-z0-9_-]+", "[REDACTED]", error_detail)[:1000]
+        row = {
+            "update_id": update_id,
+            "payload_json": safe_payload,
+            "error_type": error_type[:100],
+            "error_detail": safe_error,
+            "attempt_count": attempt_count,
+        }
+
+        async def _query() -> None:
+            await self.client.table("telegram_dead_letters").insert(row).execute()
+
+        await self._execute_with_retry(_query)

@@ -19,6 +19,7 @@ from app.api.deps import (
 from app.core.config import Settings, get_settings
 from app.core.errors import ForbiddenError
 from app.core.rate_limit import get_client_ip
+from app.db.repos.delivery_repo import DeliveryRepo
 from app.db.repos.draft_repo import DraftRepo
 from app.db.repos.email_repo import EmailRepo
 from app.db.repos.telegram_repo import TelegramRepo
@@ -77,6 +78,7 @@ def get_telegram_service(
         email_repo=email_repo,
         user_repo=user_repo,
         auth_service=auth_service,
+        delivery_repo=DeliveryRepo(draft_repo.client),
     )
     notification_svc = NotificationService(
         user_repo=user_repo,

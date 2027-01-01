@@ -5,7 +5,13 @@ from typing import Any, cast
 from uuid import UUID
 
 from app.db.repos.base import BaseRepo
-from app.models.db import DeliveryAttemptRow, DeliveryOperationRow, DeliveryStatus
+from app.models.db import (
+    DeliveryAttemptRow,
+    DeliveryOperationRow,
+    DeliveryStatus,
+    PendingSendRow,
+    PendingSendStatus,
+)
 
 _OP_COLS = (
     "id,operation_id,user_id,draft_id,scheduled_email_id,idempotency_key,"
@@ -15,6 +21,10 @@ _OP_COLS = (
 _ATTEMPT_COLS = (
     "id,delivery_operation_id,user_id,attempt_number,outcome,"
     "gmail_msg_id,error_code,error_detail,duration_ms,created_at"
+)
+_PENDING_SEND_COLS = (
+    "id,user_id,draft_id,delivery_operation_id,status,scheduled_send_at,"
+    "telegram_chat_id,telegram_message_id,last_error,created_at,updated_at,cancelled_at,sent_at"
 )
 
 
@@ -184,3 +194,157 @@ class DeliveryRepo(BaseRepo):
 
         data = await self._execute_with_retry(_query)
         return [DeliveryOperationRow.model_validate(r) for r in data]
+
+    # -------------------------------------------------------------------------
+    # Persistent Pending Sends (Undo Send)
+    # -------------------------------------------------------------------------
+    async def create_pending_send(
+        self,
+        *,
+        user_id: UUID | str,
+        draft_id: UUID | str,
+        delivery_operation_id: UUID | str | None,
+        scheduled_send_at: datetime,
+        telegram_chat_id: int | None = None,
+        telegram_message_id: int | None = None,
+    ) -> PendingSendRow:
+        row: dict[str, Any] = {
+            "user_id": str(user_id),
+            "draft_id": str(draft_id),
+            "delivery_operation_id": str(delivery_operation_id) if delivery_operation_id else None,
+            "status": PendingSendStatus.PENDING.value,
+            "scheduled_send_at": scheduled_send_at.isoformat(),
+            "telegram_chat_id": telegram_chat_id,
+            "telegram_message_id": telegram_message_id,
+        }
+
+        async def _query() -> list[dict[str, Any]]:
+            res = await self.client.table("pending_sends").insert(row).execute()
+            return cast(list[dict[str, Any]], res.data)
+
+        data = await self._execute_with_retry(_query)
+        return PendingSendRow.model_validate(data[0])
+
+    async def get_pending_send(
+        self, pending_send_id: UUID | str, user_id: UUID | str
+    ) -> PendingSendRow | None:
+        async def _query() -> list[dict[str, Any]]:
+            res = await (
+                self.client.table("pending_sends")
+                .select(_PENDING_SEND_COLS)
+                .eq("id", str(pending_send_id))
+                .eq("user_id", str(user_id))
+                .limit(1)
+                .execute()
+            )
+            return cast(list[dict[str, Any]], res.data)
+
+        data = await self._execute_with_retry(_query)
+        if not data:
+            return None
+        return PendingSendRow.model_validate(data[0])
+
+    async def get_active_pending_send_by_draft(
+        self, draft_id: UUID | str, user_id: UUID | str
+    ) -> PendingSendRow | None:
+        async def _query() -> list[dict[str, Any]]:
+            res = await (
+                self.client.table("pending_sends")
+                .select(_PENDING_SEND_COLS)
+                .eq("draft_id", str(draft_id))
+                .eq("user_id", str(user_id))
+                .in_("status", ["pending", "sending"])
+                .order("created_at", desc=True)
+                .limit(1)
+                .execute()
+            )
+            return cast(list[dict[str, Any]], res.data)
+
+        data = await self._execute_with_retry(_query)
+        if not data:
+            return None
+        return PendingSendRow.model_validate(data[0])
+
+    async def claim_pending_send_for_sending(
+        self, pending_send_id: UUID | str, user_id: UUID | str
+    ) -> PendingSendRow | None:
+        """Atomically transition PENDING -> SENDING."""
+
+        async def _rpc() -> list[dict[str, Any]]:
+            res = await self.client.rpc(
+                "claim_pending_send_for_sending",
+                {"p_pending_send_id": str(pending_send_id), "p_user_id": str(user_id)},
+            ).execute()
+            return cast(list[dict[str, Any]], res.data or [])
+
+        data = await self._execute_with_retry(_rpc)
+        if not data:
+            return None
+        return PendingSendRow.model_validate(data[0])
+
+    async def cancel_pending_send(
+        self, pending_send_id: UUID | str, user_id: UUID | str
+    ) -> PendingSendRow | None:
+        """Atomically transition PENDING -> CANCELLED."""
+
+        async def _rpc() -> list[dict[str, Any]]:
+            res = await self.client.rpc(
+                "cancel_pending_send",
+                {"p_pending_send_id": str(pending_send_id), "p_user_id": str(user_id)},
+            ).execute()
+            return cast(list[dict[str, Any]], res.data or [])
+
+        data = await self._execute_with_retry(_rpc)
+        if not data:
+            return None
+        return PendingSendRow.model_validate(data[0])
+
+    async def update_pending_send_status(
+        self,
+        pending_send_id: UUID | str,
+        user_id: UUID | str,
+        *,
+        status: PendingSendStatus,
+        last_error: str | None = None,
+        telegram_message_id: int | None = None,
+    ) -> None:
+        now_iso = datetime.now(UTC).isoformat()
+        payload: dict[str, Any] = {
+            "status": status.value,
+            "updated_at": now_iso,
+        }
+        if last_error is not None:
+            payload["last_error"] = last_error[:500]
+        if telegram_message_id is not None:
+            payload["telegram_message_id"] = telegram_message_id
+        if status == PendingSendStatus.SENT:
+            payload["sent_at"] = now_iso
+
+        async def _query() -> None:
+            await (
+                self.client.table("pending_sends")
+                .update(payload)
+                .eq("id", str(pending_send_id))
+                .eq("user_id", str(user_id))
+                .execute()
+            )
+
+        await self._execute_with_retry(_query)
+
+    async def list_due_pending_sends(self, limit: int = 20) -> list[PendingSendRow]:
+        now_iso = datetime.now(UTC).isoformat()
+
+        async def _query() -> list[dict[str, Any]]:
+            res = await (
+                self.client.table("pending_sends")
+                .select(_PENDING_SEND_COLS)
+                .eq("status", PendingSendStatus.PENDING.value)
+                .lte("scheduled_send_at", now_iso)
+                .order("scheduled_send_at", desc=False)
+                .limit(limit)
+                .execute()
+            )
+            return cast(list[dict[str, Any]], res.data)
+
+        data = await self._execute_with_retry(_query)
+        return [PendingSendRow.model_validate(r) for r in data]

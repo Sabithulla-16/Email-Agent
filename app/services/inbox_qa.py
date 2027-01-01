@@ -296,11 +296,18 @@ class InboxQAService:
             f"{TELEGRAM_COMMANDS_CONTEXT}\n"
             "</available_bot_commands>"
         )
+        safe_query = (
+            query.replace("</user_question>", "[/user_question]")
+            .replace("</digested_email_catalog>", "[/digested_email_catalog]")
+            .replace("</available_bot_commands>", "[/available_bot_commands]")
+        )
         user_prompt = (
             "<digested_email_catalog>\n"
             f"{safe_catalog}\n"
             "</digested_email_catalog>\n\n"
-            f"User Message: {query}"
+            "<user_question>\n"
+            f"{safe_query}\n"
+            "</user_question>"
         )
 
         try:

@@ -9,6 +9,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.errors import ForbiddenError, UnauthorizedError
 from app.db.client import get_supabase
+from app.db.repos.delivery_repo import DeliveryRepo
 from app.db.repos.draft_repo import DraftRepo
 from app.db.repos.email_repo import EmailRepo
 from app.db.repos.rule_repo import RuleRepo
@@ -39,6 +40,10 @@ def get_telegram_repo() -> TelegramRepo:
 
 def get_rule_repo() -> RuleRepo:
     return RuleRepo(get_supabase())
+
+
+def get_delivery_repo() -> DeliveryRepo:
+    return DeliveryRepo(get_supabase())
 
 
 def get_auth_service(user_repo: Annotated[UserRepo, Depends(get_user_repo)]) -> AuthService:
