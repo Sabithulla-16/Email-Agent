@@ -1873,7 +1873,10 @@ class TelegramService:
                         )
                         if isinstance(res, dict) and res.get("status") == "suppressed":
                             suppressed_count += 1
-                        elif isinstance(res, dict) and res.get("status") == "sent":
+                        elif isinstance(res, dict) and res.get("status") in (
+                            "sent",
+                            "delivered_telegram",
+                        ):
                             sent_count += 1
                 except Exception as exc:
                     logger.warning(
