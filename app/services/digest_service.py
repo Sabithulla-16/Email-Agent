@@ -183,10 +183,17 @@ class DigestService:
                 user_groq_key = None
 
         list_since_fn = getattr(self.email_repo, "list_by_user_since", None)
-        if inspect.iscoroutinefunction(list_since_fn) and not force:
+        if inspect.iscoroutinefunction(list_since_fn):
             emails = await list_since_fn(
                 user_id=user.id, since=window_start, until=now_utc, limit=30
             )
+            if force and not emails:
+                emails = await self.email_repo.list_by_user(user_id=user.id, limit=20)
+                emails = [
+                    e
+                    for e in emails
+                    if not getattr(e, "labels", None) or "UNREAD" in (e.labels or [])
+                ]
         else:
             emails = await self.email_repo.list_by_user(user_id=user.id, limit=20)
             emails = [
@@ -458,6 +465,7 @@ class DigestService:
                         total_pending=total_pending,
                         urgent_emails=urgent_emails,
                         email_summaries=email_summaries,
+                        local_hour=local_now.hour,
                     )
                     voice_name = resolve_voice_name(user.prefs)
                     audio_bytes = await VoiceService().synthesize_speech(

@@ -129,7 +129,7 @@ class Settings(BaseSettings):
     SYNC_LOOKBACK_DAYS: int = 3
     SYNC_LOCK_TTL_SECONDS: int = 300
     SYNC_MAX_RESULTS: int = 50
-    SYNC_DAILY_CAP: int = 120
+    SYNC_DAILY_CAP: int = 400
     DRAFT_EXPIRY_HOURS: int = 48
     EMBEDDING_DIMENSION: int = 384
     EMAIL_BODY_MAX_CHARS: int = 15000

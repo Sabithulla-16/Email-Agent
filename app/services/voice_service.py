@@ -64,11 +64,18 @@ def build_spoken_script(
     total_pending: int,
     urgent_emails: list[str],
     email_summaries: list[dict[str, str]],
+    local_hour: int | None = None,
 ) -> str:
     """Build a concise, natural-sounding spoken briefing script."""
     name_part = _clean_for_speech(user_name) or "there"
+    if local_hour is None or local_hour < 12:
+        greeting = "Good morning"
+    elif local_hour < 17:
+        greeting = "Good afternoon"
+    else:
+        greeting = "Good evening"
     parts: list[str] = [
-        f"Good morning {name_part}. Here is your email briefing.",
+        f"{greeting} {name_part}. Here is your email briefing.",
         f"You received {total_emails} {'email' if total_emails == 1 else 'emails'} in this window.",
     ]
     if total_pending > 0:

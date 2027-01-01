@@ -325,3 +325,43 @@ async def test_email_repo_get_by_ids_batches_query() -> None:
     res = await repo.get_by_ids([uuid4(), uuid4()], uid)
     assert res == []
     builder.in_.assert_called_once()
+
+
+def test_build_spoken_script_time_of_day_greetings() -> None:
+    from app.services.voice_service import build_spoken_script
+
+    morning = build_spoken_script("Sabith", 2, 1, [], [], local_hour=9)
+    afternoon = build_spoken_script("Sabith", 2, 1, [], [], local_hour=14)
+    evening = build_spoken_script("Sabith", 2, 1, [], [], local_hour=19)
+
+    assert morning.startswith("Good morning Sabith.")
+    assert afternoon.startswith("Good afternoon Sabith.")
+    assert evening.startswith("Good evening Sabith.")
+
+
+@pytest.mark.asyncio
+async def test_run_user_sync_pipeline_handles_conflict_cleanly() -> None:
+    from app.core.errors import ConflictError
+    from app.queue.worker import run_user_sync_pipeline
+
+    uid = str(uuid4())
+    sync_svc = MagicMock()
+    sync_svc.sync_user_emails = AsyncMock(side_effect=ConflictError("Sync already in progress"))
+    user_repo = MagicMock()
+    user_repo.get_by_id = AsyncMock(return_value=None)
+
+    res = await run_user_sync_pipeline(
+        {
+            "sync_service": sync_svc,
+            "user_repo": user_repo,
+            "email_repo": MagicMock(),
+            "groq_service": MagicMock(),
+            "approval_service": MagicMock(),
+            "notification_service": MagicMock(),
+            "draft_repo": MagicMock(),
+        },
+        uid,
+    )
+
+    assert res["status"] == "skipped_locked"
+    assert res["new_emails_synced"] == 0

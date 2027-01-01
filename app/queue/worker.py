@@ -13,6 +13,7 @@ from arq.connections import RedisSettings
 from arq.cron import cron
 
 from app.core.config import get_settings, validate_startup_config
+from app.core.errors import ConflictError
 from app.core.logging import setup_logging
 from app.core.sentry_scrubber import sentry_before_send
 from app.db.client import close_supabase, get_supabase, init_supabase
@@ -24,6 +25,7 @@ from app.db.repos.rule_repo import RuleRepo
 from app.db.repos.telegram_repo import TelegramRepo
 from app.db.repos.user_repo import UserRepo
 from app.models.db import UserUpdate
+from app.queue.redis import close_redis, init_redis
 from app.services.approval_service import ApprovalService
 from app.services.auth_service import AuthService
 from app.services.calendar_service import (
@@ -81,6 +83,8 @@ async def startup(ctx: dict[str, Any]) -> None:
             await redis.setex("scheduler:worker_active", 600, "1")
 
     await init_supabase(settings)
+    with suppress(Exception):
+        await init_redis(settings)
     client = get_supabase()
 
     user_repo = UserRepo(client)
@@ -165,6 +169,7 @@ async def shutdown(ctx: dict[str, Any]) -> None:
     if redis is not None:
         with suppress(Exception):
             await redis.delete("scheduler:worker_active")
+    await close_redis()
     await close_supabase()
     logger.info("arq_worker_shutdown_completed")
 
@@ -190,7 +195,17 @@ async def run_user_sync_pipeline(ctx: dict[str, Any], user_id: str) -> dict[str,
     logger.info("starting_user_sync_pipeline", user_id=user_id)
 
     # 1. Sync emails from Gmail (independent of Telegram link or personal Groq key)
-    sync_res = await sync_svc.sync_user_emails(user_id)
+    try:
+        sync_res = await sync_svc.sync_user_emails(user_id)
+    except ConflictError:
+        logger.info("worker_pipeline_skipped_locked", user_id=user_id)
+        return {
+            "user_id": user_id,
+            "new_emails_synced": 0,
+            "emails_analyzed": 0,
+            "drafts_created": 0,
+            "status": "skipped_locked",
+        }
     new_count = sync_res.get("synced", sync_res.get("new_emails_synced", 0))
 
     # 2. Check AI processing eligibility (strict BYOK: never fall back to server GROQ_API_KEY)
