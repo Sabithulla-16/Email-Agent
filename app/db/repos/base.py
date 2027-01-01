@@ -64,8 +64,8 @@ class BaseRepo:
 
     def _map_api_error(self, err: APIError) -> None:
         """Map PostgREST error codes to domain exceptions."""
-        code = getattr(err, "code", "")
-        message = getattr(err, "message", str(err))
+        code = getattr(err, "code", "") or ""
+        message = str(getattr(err, "message", None) or err)
         details = getattr(err, "details", {})
 
         logger.warning("supabase_postgrest_error", code=code, message=message, details=details)
